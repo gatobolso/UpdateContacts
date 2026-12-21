@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">UpdateContacts</string>
+    <string name="accessibility_service_label">UpdateContacts - Asistente WhatsApp HD</string>
+    <string name="accessibility_service_description">Abre la cabecera y la foto de perfil de los contactos seleccionados en WhatsApp para que se carguen en alta calidad durante la actualización.</string>
+    <string name="notification_channel_sync">Actualización de fotos</string>
+    <string name="notification_channel_sync_desc">Progreso de la descarga automática de fotos de perfil desde WhatsApp.</string>
+    <string name="notification_action_stop">Detener</string>
+</resources>
