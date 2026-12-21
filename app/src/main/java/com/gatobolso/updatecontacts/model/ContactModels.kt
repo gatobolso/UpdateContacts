@@ -71,7 +71,11 @@ data class PhotoCandidate(
     val width: Int,
     val height: Int,
     val fileSizeBytes: Long,
-    val matchedKey: String
+    val matchedKey: String,
+    val contentHash: String = "",
+    val remoteId: String = "",
+    val remoteModifiedEpochSec: Long = 0L,
+    val savedAtEpochMs: Long = 0L
 ) {
     val resolutionLabel: String
         get() = if (width > 0 && height > 0) "${width}×${height}" else "${fileSizeBytes / 1024} KB"
@@ -80,6 +84,9 @@ data class PhotoCandidate(
 data class ContactMatchItem(
     val contact: ContactEntry,
     val candidate: PhotoCandidate? = null,
+    val whatsappCandidate: PhotoCandidate? = null,
+    val telegramCandidate: PhotoCandidate? = null,
+    val availableCandidates: List<PhotoCandidate> = emptyList(),
     val isSelected: Boolean = false,
     val status: MatchStatus = MatchStatus.PENDING,
     val errorMessage: String? = null

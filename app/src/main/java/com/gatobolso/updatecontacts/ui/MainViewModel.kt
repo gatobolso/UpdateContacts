@@ -13,7 +13,10 @@ import com.gatobolso.updatecontacts.automation.SyncForegroundService
 import com.gatobolso.updatecontacts.automation.WhatsAppAccessibilityService
 import com.gatobolso.updatecontacts.data.ContactsRepository
 import com.gatobolso.updatecontacts.data.RootShellHelper
+import com.gatobolso.updatecontacts.data.SavedPhotosStore
 import com.gatobolso.updatecontacts.data.WhatsAppRootScanner
+import com.gatobolso.updatecontacts.data.telegram.TelegramAuthState
+import com.gatobolso.updatecontacts.data.telegram.TelegramManager
 import com.gatobolso.updatecontacts.model.AutomationSnapshot
 import com.gatobolso.updatecontacts.model.AutomationState
 import com.gatobolso.updatecontacts.model.ContactEntry
@@ -21,6 +24,7 @@ import com.gatobolso.updatecontacts.model.ContactFilter
 import com.gatobolso.updatecontacts.model.ContactMatchItem
 import com.gatobolso.updatecontacts.model.MatchStatus
 import com.gatobolso.updatecontacts.model.PhotoCandidate
+import com.gatobolso.updatecontacts.model.PhotoSource
 import com.gatobolso.updatecontacts.model.SyncSettings
 import com.gatobolso.updatecontacts.model.WhatsAppPackageInfo
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +40,14 @@ data class MainUiState(
     val isAccessibilityEnabled: Boolean = false,
     val isAccessibilityEnabledInSettings: Boolean = false,
     val showAccessibilityGuide: Boolean = false,
+    val telegramAuthState: TelegramAuthState = TelegramAuthState.NeedsCredentials,
+    val telegramSavedApiId: String = "",
+    val telegramSavedApiHash: String = "",
+    val isScanningTelegram: Boolean = false,
+    val telegramScanProgress: Pair<Int, Int>? = null,
+    val telegramActionLoading: Boolean = false,
+    val telegramError: String? = null,
+    val showTelegramDialog: Boolean = false,
     val installedWhatsApps: List<WhatsAppPackageInfo> = emptyList(),
     val contacts: List<ContactEntry> = emptyList(),
     val items: List<ContactMatchItem> = emptyList(),
@@ -49,6 +61,7 @@ data class MainUiState(
     val applyProgress: Pair<Int, Int>? = null,
     val automation: AutomationSnapshot = AutomationSnapshot(),
     val processedCountHistory: Int = 0,
+    val savedPhotosCount: Int = 0,
     val message: String? = null
 )
 
@@ -57,8 +70,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val contactsRepo = ContactsRepository(application)
     private val scanner = WhatsAppRootScanner(application)
     private val processedStore = ProcessedContactsStore(application)
+    private val savedPhotosStore = SavedPhotosStore(application)
+    private val telegramManager = TelegramManager(application)
 
     private val cachedCandidates = mutableMapOf<Long, PhotoCandidate>()
+    private val persistedHdCandidates = mutableMapOf<Long, PhotoCandidate>()
+    private val telegramCandidates = mutableMapOf<Long, PhotoCandidate>()
+    private val preferredSourceByContact = mutableMapOf<Long, PhotoSource>()
     private val selectedIds = mutableSetOf<Long>()
     private val localStatuses = mutableMapOf<Long, Pair<MatchStatus, String?>>()
 
@@ -68,17 +86,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         val installed = RootShellHelper.detectInstalledWhatsAppPackages(application)
         val initialPkg = installed.firstOrNull()?.packageName ?: WhatsAppPackageInfo.STANDARD.packageName
+        val savedCreds = telegramManager.savedCredentials
+
         _uiState.update {
             it.copy(
                 installedWhatsApps = installed,
                 settings = it.settings.copy(targetPackage = initialPkg),
-                processedCountHistory = processedStore.getProcessedIds().size
+                processedCountHistory = processedStore.getProcessedIds().size,
+                telegramSavedApiId = savedCreds?.apiId?.toString().orEmpty(),
+                telegramSavedApiHash = savedCreds?.apiHash.orEmpty()
             )
         }
 
         viewModelScope.launch {
             WhatsAppAccessibilityService.isConnected.collect { connected ->
                 _uiState.update { it.copy(isAccessibilityEnabled = connected) }
+            }
+        }
+
+        viewModelScope.launch {
+            telegramManager.authState.collect { tgState ->
+                _uiState.update {
+                    it.copy(
+                        telegramAuthState = tgState,
+                        telegramActionLoading = false,
+                        telegramError = if (tgState is TelegramAuthState.Error) tgState.message else null
+                    )
+                }
             }
         }
 
@@ -105,7 +139,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        loadSavedPhotos()
         refreshEnvironment()
+        telegramManager.startIfConfigured()
+    }
+
+    private fun loadSavedPhotos() {
+        viewModelScope.launch {
+            val grouped = savedPhotosStore.loadAll()
+            cachedCandidates.clear()
+            grouped[PhotoSource.WHATSAPP_CACHE]?.let { cachedCandidates.putAll(it) }
+            persistedHdCandidates.clear()
+            grouped[PhotoSource.WHATSAPP_HD]?.let { persistedHdCandidates.putAll(it) }
+            telegramCandidates.clear()
+            grouped[PhotoSource.TELEGRAM]?.let { telegramCandidates.putAll(it) }
+
+            val total = savedPhotosStore.count()
+            _uiState.update { state ->
+                state.copy(
+                    savedPhotosCount = total,
+                    items = buildItems(
+                        contacts = state.contacts,
+                        hdCandidates = state.automation.capturedCandidates,
+                        hdStatuses = state.automation.statusOverrides
+                    )
+                )
+            }
+            if (total > 0) {
+                AutomationBus.appendLog("Fotos recuperadas del almacenamiento local: $total")
+            }
+        }
     }
 
     fun refreshEnvironment() {
@@ -216,36 +279,241 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onLog = { AutomationBus.appendLog(it) }
             )
 
-            cachedCandidates.clear()
-            cachedCandidates.putAll(found)
+            var newCount = 0
+            var updatedCount = 0
 
-            // Auto-select found matches according to onlyWithoutPhoto setting
-            for ((contactId, _) in found) {
+            for ((contactId, candidate) in found) {
+                val res = savedPhotosStore.savePhoto(candidate, File(candidate.localFilePath))
+                cachedCandidates[contactId] = res.candidate
+                when {
+                    res.isNew -> newCount++
+                    res.isUpdated -> {
+                        updatedCount++
+                        localStatuses[contactId] = MatchStatus.READY to null
+                    }
+                }
                 val contact = state.contacts.firstOrNull { it.id == contactId } ?: continue
-                if (!state.settings.onlyWithoutPhoto || !contact.hasPhoto) {
-                    selectedIds.add(contactId)
+                if (res.isUpdated || (!state.settings.onlyWithoutPhoto || !contact.hasPhoto)) {
+                    if (res.isNew || res.isUpdated) {
+                        selectedIds.add(contactId)
+                    }
                 }
             }
+
+            val totalSaved = savedPhotosStore.count()
+            AutomationBus.appendLog(
+                "WhatsApp caché guardadas: ${cachedCandidates.size} ($newCount nuevas, $updatedCount actualizadas)"
+            )
 
             _uiState.update { current ->
                 current.copy(
                     isScanningCache = false,
+                    savedPhotosCount = totalSaved,
                     items = buildItems(
                         contacts = current.contacts,
                         hdCandidates = current.automation.capturedCandidates,
                         hdStatuses = current.automation.statusOverrides
                     ),
-                    filter = if (found.isNotEmpty()) ContactFilter.WITH_MATCH else current.filter
+                    filter = if (found.isNotEmpty() || cachedCandidates.isNotEmpty()) ContactFilter.WITH_MATCH else current.filter
                 )
             }
 
             if (found.isEmpty()) {
-                showMessage("No se encontraron fotos en caché. Prueba el modo Descargar HD o revisa el diagnóstico.")
+                showMessage("No se encontraron fotos nuevas en caché. Prueba WA HD o revisa el diagnóstico.")
             } else {
-                showMessage("Encontradas ${found.size} fotos en la caché de WhatsApp.")
+                showMessage("WA caché: ${found.size} fotos ($newCount nuevas, $updatedCount actualizadas).")
             }
         }
     }
+
+    // region Telegram (TDLib)
+
+    fun openTelegramDialog() {
+        telegramManager.startIfConfigured()
+        _uiState.update { it.copy(showTelegramDialog = true, telegramError = null) }
+    }
+
+    fun dismissTelegramDialog() {
+        _uiState.update { it.copy(showTelegramDialog = false, telegramError = null) }
+    }
+
+    fun configureTelegram(apiIdRaw: String, apiHash: String) {
+        val apiId = apiIdRaw.trim().toIntOrNull() ?: 0
+        if (apiId <= 0 || apiHash.trim().length < 16) {
+            _uiState.update {
+                it.copy(telegramError = "Introduce un api_id numérico y un api_hash válidos de my.telegram.org.")
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                telegramSavedApiId = apiId.toString(),
+                telegramSavedApiHash = apiHash.trim(),
+                telegramActionLoading = true,
+                telegramError = null
+            )
+        }
+        telegramManager.configureAndConnect(apiId, apiHash.trim())
+    }
+
+    fun resetTelegramCredentials() {
+        telegramManager.resetCredentials()
+        _uiState.update {
+            it.copy(
+                telegramSavedApiId = "",
+                telegramSavedApiHash = "",
+                telegramActionLoading = false,
+                telegramError = null
+            )
+        }
+    }
+
+    fun submitTelegramPhone(phone: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(telegramActionLoading = true, telegramError = null) }
+            telegramManager.submitPhoneNumber(phone)
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(telegramActionLoading = false, telegramError = err.message)
+                    }
+                }
+        }
+    }
+
+    fun submitTelegramCode(code: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(telegramActionLoading = true, telegramError = null) }
+            telegramManager.submitCode(code)
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(telegramActionLoading = false, telegramError = err.message)
+                    }
+                }
+        }
+    }
+
+    fun submitTelegramPassword(password: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(telegramActionLoading = true, telegramError = null) }
+            telegramManager.submitPassword(password)
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(telegramActionLoading = false, telegramError = err.message)
+                    }
+                }
+        }
+    }
+
+    fun logoutTelegram() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(telegramActionLoading = true, telegramError = null) }
+            telegramManager.logOut()
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(telegramActionLoading = false, telegramError = err.message)
+                    }
+                }
+        }
+    }
+
+    fun scanTelegramPhotos() {
+        val state = _uiState.value
+        if (!state.hasContactsPermission) {
+            showMessage("Concede primero permiso de contactos.")
+            return
+        }
+        if (state.telegramAuthState !is TelegramAuthState.Ready) {
+            openTelegramDialog()
+            return
+        }
+        if (state.isScanningTelegram) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningTelegram = true,
+                    telegramScanProgress = 0 to 0,
+                    showTelegramDialog = false
+                )
+            }
+
+            val result = telegramManager.fetchContactPhotos(
+                contacts = state.contacts,
+                existingSaved = telegramCandidates.toMap(),
+                onProgress = { done, total ->
+                    _uiState.update { it.copy(telegramScanProgress = done to total) }
+                },
+                onLog = { AutomationBus.appendLog(it) }
+            )
+
+            result.onSuccess { found ->
+                var newCount = 0
+                var updatedCount = 0
+
+                for ((contactId, candidate) in found) {
+                    val res = savedPhotosStore.savePhoto(candidate, File(candidate.localFilePath))
+                    telegramCandidates[contactId] = res.candidate
+                    when {
+                        res.isNew -> newCount++
+                        res.isUpdated -> {
+                            updatedCount++
+                            localStatuses[contactId] = MatchStatus.READY to null
+                        }
+                    }
+                    val contact = state.contacts.firstOrNull { it.id == contactId } ?: continue
+                    if (res.isUpdated || (!state.settings.onlyWithoutPhoto || !contact.hasPhoto)) {
+                        if (res.isNew || res.isUpdated) {
+                            selectedIds.add(contactId)
+                        }
+                    }
+                }
+
+                val totalSaved = savedPhotosStore.count()
+
+                _uiState.update { current ->
+                    current.copy(
+                        isScanningTelegram = false,
+                        telegramScanProgress = null,
+                        savedPhotosCount = totalSaved,
+                        items = buildItems(
+                            contacts = current.contacts,
+                            hdCandidates = current.automation.capturedCandidates,
+                            hdStatuses = current.automation.statusOverrides
+                        ),
+                        filter = if (found.isNotEmpty() || telegramCandidates.isNotEmpty()) ContactFilter.WITH_MATCH else current.filter
+                    )
+                }
+
+                if (found.isEmpty()) {
+                    showMessage("No se encontraron fotos en tus contactos de Telegram.")
+                } else {
+                    showMessage("Telegram: ${found.size} fotos ($newCount nuevas, $updatedCount actualizadas).")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isScanningTelegram = false, telegramScanProgress = null)
+                }
+                AutomationBus.appendLog("Error Telegram: ${err.message}")
+                showMessage("Error escaneando Telegram: ${err.message}")
+            }
+        }
+    }
+
+    fun selectCandidateSource(contactId: Long, source: PhotoSource) {
+        preferredSourceByContact[contactId] = source
+        selectedIds.add(contactId)
+        _uiState.update { state ->
+            state.copy(
+                items = buildItems(
+                    contacts = state.contacts,
+                    hdCandidates = state.automation.capturedCandidates,
+                    hdStatuses = state.automation.statusOverrides
+                )
+            )
+        }
+    }
+
+    // endregion
 
     fun startHdAutomation() {
         val state = _uiState.value
@@ -278,7 +546,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emptySet()
         }
 
-        // If the user explicitly selected contacts, prioritize those; otherwise pick WhatsApp contacts first
         val explicitSelection = state.contacts.filter { it.id in selectedIds }
         val pool = if (explicitSelection.isNotEmpty()) {
             explicitSelection
@@ -463,6 +730,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showMessage("Historial de contactos procesados reiniciado.")
     }
 
+    fun clearSavedPhotos() {
+        viewModelScope.launch {
+            savedPhotosStore.clearAll()
+            cachedCandidates.clear()
+            persistedHdCandidates.clear()
+            telegramCandidates.clear()
+            preferredSourceByContact.clear()
+            selectedIds.clear()
+            _uiState.update { state ->
+                state.copy(
+                    savedPhotosCount = 0,
+                    items = buildItems(
+                        contacts = state.contacts,
+                        hdCandidates = state.automation.capturedCandidates,
+                        hdStatuses = state.automation.statusOverrides
+                    )
+                )
+            }
+            showMessage("Fotos guardadas localmente eliminadas.")
+        }
+    }
+
     fun clearLogs() {
         AutomationBus.clearLogs()
     }
@@ -487,17 +776,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hdStatuses: Map<Long, Pair<MatchStatus, String?>>
     ): List<ContactMatchItem> {
         return contacts.map { contact ->
-            val hd = hdCandidates[contact.id]
-            val cached = cachedCandidates[contact.id]
-            // Prefer HD capture over cached thumbnail when available
-            val bestCandidate = when {
-                hd != null && cached != null -> {
-                    val hdPixels = hd.width.toLong() * hd.height.toLong()
-                    val cachePixels = cached.width.toLong() * cached.height.toLong()
-                    if (hdPixels >= cachePixels) hd else cached
+            val waHd = hdCandidates[contact.id] ?: persistedHdCandidates[contact.id]
+            val waCache = cachedCandidates[contact.id]
+            // Prefer WhatsApp HD unless waCache clearly reflects a newer profile picture update
+            val bestWhatsApp = when {
+                waHd != null && waCache != null -> {
+                    val cacheIsClearlyNewer = waCache.remoteModifiedEpochSec > 0L &&
+                        waHd.remoteModifiedEpochSec > 0L &&
+                        waCache.remoteModifiedEpochSec > waHd.remoteModifiedEpochSec + 60L &&
+                        waCache.contentHash.isNotBlank() &&
+                        waCache.contentHash != waHd.contentHash
+                    if (cacheIsClearlyNewer) waCache else waHd
                 }
-                hd != null -> hd
-                else -> cached
+                waHd != null -> waHd
+                else -> waCache
+            }
+            val tg = telegramCandidates[contact.id]
+
+            val available = listOfNotNull(waHd, tg, waCache)
+            val preferredSource = preferredSourceByContact[contact.id]
+            val bestCandidate = when (preferredSource) {
+                PhotoSource.TELEGRAM -> tg
+                PhotoSource.WHATSAPP_HD -> bestWhatsApp
+                PhotoSource.WHATSAPP_CACHE -> waCache ?: waHd
+                null -> null
+            } ?: listOfNotNull(bestWhatsApp, tg).maxByOrNull { candidate ->
+                val pixels = candidate.width.toLong() * candidate.height.toLong()
+                val bonus = when (candidate.source) {
+                    PhotoSource.WHATSAPP_HD -> 2L
+                    PhotoSource.TELEGRAM -> 1L
+                    PhotoSource.WHATSAPP_CACHE -> 0L
+                }
+                pixels * 10L + bonus
             }
 
             val overrideStatus = hdStatuses[contact.id] ?: localStatuses[contact.id]
@@ -507,10 +817,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ContactMatchItem(
                 contact = contact,
                 candidate = bestCandidate,
+                whatsappCandidate = bestWhatsApp,
+                telegramCandidate = tg,
+                availableCandidates = available,
                 isSelected = contact.id in selectedIds,
                 status = status,
                 errorMessage = overrideStatus?.second
             )
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        telegramManager.closeClient()
     }
 }

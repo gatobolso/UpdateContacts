@@ -1,6 +1,6 @@
 # UpdateContacts
 
-Aplicación Android (Kotlin + Jetpack Compose + Material 3) para **actualizar las fotos de perfil de tus contactos** extrayéndolas desde **WhatsApp** (mediante acceso **root**) y, en una próxima fase, desde **Telegram (TDLib)**.
+Aplicación Android (Kotlin + Jetpack Compose + Material 3) para **actualizar las fotos de perfil de tus contactos** extrayéndolas desde **WhatsApp** (mediante acceso **root**) y **Telegram** (vía **TDLib** oficial).
 
 > **Uso personal únicamente.** Esta app accede en modo solo lectura a los datos privados de WhatsApp mediante root y puede automatizar la apertura de perfiles para cachear fotos en alta calidad. No está pensada para publicarse en Google Play.
 
@@ -29,13 +29,19 @@ Aplicación Android (Kotlin + Jetpack Compose + Material 3) para **actualizar la
   - Filtros (`Todos`, `Sin foto`, `Con foto nueva`, `Actualizados`), buscador y barra fija de **Seleccionar todos / Deseleccionar todos**.
   - Ajustes en *bottom sheet* (solo contactos sin foto, auto-aplicar en HD, omitir ya procesados, pausas aleatorias, espera máxima HD y tamaño de lote).
   - Diálogo de **Diagnóstico y logs** para comprobar rutas reales de WhatsApp y revisar el registro por contacto.
+- **Telegram (TDLib oficial, sin root):**
+  - Integrado mediante `io.github.tdlib-android` (`core` + `ktx`, TDLib 1.8.72, alineado a 16 KB).
+  - Inicio de sesión completo desde la app con tus propias credenciales (`api_id` y `api_hash` de `my.telegram.org`), teléfono, código y verificación en dos pasos (2FA).
+  - Descarga en modo solo lectura las fotos de perfil en alta resolución de tus contactos de Telegram (`GetContacts` → `GetUser` → `DownloadFile`).
+  - **Comparación multi-fuente:** si un contacto tiene foto tanto en WhatsApp como en Telegram, elige automáticamente la de mayor resolución y permite **alternar el origen** tocando el badge (`⇄`).
 
 ---
 
 ## Requisitos
 
-- **Android:** 7.0+ (`minSdk = 24`, `compileSdk = 37`, `targetSdk = 37`).
-- **Root:** Magisk, KernelSU, **KernelSU Next** o APatch.
+- **Android:** 8.0+ (`minSdk = 26`, `compileSdk = 37`, `targetSdk = 37`).
+- **Root (solo para WhatsApp):** Magisk, KernelSU, **KernelSU Next** o APatch.
+- **Telegram (opcional, sin root):** credenciales `api_id` y `api_hash` propias desde [my.telegram.org](https://my.telegram.org).
 - **WhatsApp:** `com.whatsapp` y/o `com.whatsapp.w4b` instalados.
 - **Permisos:**
   - `READ_CONTACTS` y `WRITE_CONTACTS`
@@ -65,6 +71,7 @@ En Windows (PowerShell):
 - **Kotlin Compose Plugin:** `2.5.0`
 - **Jetpack Compose BOM:** `2026.09.00` (Material 3, Icons Extended)
 - **libsu:** `6.0.0` (`core` e `io`, desde JitPack)
+- **tdlib-android:** `0.1.6` (`core` y `ktx`, TDLib `1.8.72`, desde Maven Central)
 - **Coroutines Android:** `1.11.0`
 
 ---
@@ -84,8 +91,13 @@ En Windows (PowerShell):
    - *En Xiaomi / HyperOS (Android 14+):* si aparece bloqueado como **Configuración restringida**, entra en *Info de la app → Permitir configuración restringida*.
    - Selecciona los contactos deseados (o usa la barra **Seleccionar todos**), ajusta el tamaño de lote y las pausas en **Ajustes**, y pulsa **Descargar HD**.
    - Mantén el teléfono desbloqueado durante el proceso.
-6. **Aplica los cambios:**
-   - Revisa la vista previa **antes → después** y pulsa **Aplicar** en la barra inferior.
+6. **Opcional · Telegram (sin root):**
+   - Pulsa el badge **Config. Telegram** (o el botón **Telegram**).
+   - Introduce tu `API ID` y `API Hash` de `my.telegram.org` → **API development tools**.
+   - Inicia sesión con tu teléfono (`+prefijo...`), el código recibido y tu contraseña 2FA si la tienes activada.
+   - Pulsa **Telegram** para descargar las fotos de perfil de tus contactos en Telegram.
+7. **Aplica los cambios:**
+   - Revisa la vista previa **antes → después** (si hay foto de WhatsApp y Telegram, toca el badge con `⇄` para alternar) y pulsa **Aplicar** en la barra inferior.
 
 ---
 
@@ -109,7 +121,10 @@ app/src/main/java/com/gatobolso/updatecontacts/
 │   ├── PhoneNormalizer.kt               # Normalización de teléfonos y parseo de JIDs
 │   ├── ContactsRepository.kt            # Lectura/escritura de contactos y compresión JPEG
 │   ├── RootShellHelper.kt               # Wrapper de libsu y lanzamiento directo con am start
-│   └── WhatsAppRootScanner.kt           # Escaneo de caché, diffing HD y mapeo @lid
+│   ├── WhatsAppRootScanner.kt           # Escaneo de caché, diffing HD y mapeo @lid
+│   └── telegram/
+│       ├── TelegramCredentialsStore.kt  # Persistencia local de api_id y api_hash
+│       └── TelegramManager.kt           # Cliente TDLib (auth + descarga de fotos)
 ├── automation/
 │   ├── AutomationBus.kt                 # Estado compartido, progreso y logs
 │   ├── ProcessedContactsStore.kt        # Historial persistente de contactos procesados
@@ -161,5 +176,5 @@ Para `com.whatsapp` y `com.whatsapp.w4b` (bajo `/data/data/<pkg>/` y `/data/user
 ## Hoja de ruta
 
 - [x] **Fase 1:** Base de contactos, escaneo rápido de caché de WhatsApp con root, automatización HD con accesibilidad y actualización por lotes.
-- [ ] **Fase 2:** Integración con **Telegram (TDLib)** como fuente adicional de fotos de perfil en alta resolución (requerirá `api_id` y `api_hash` de `my.telegram.org`).
-- [ ] **Fase 3:** Selección manual de imagen por contacto y comparación de calidad entre WhatsApp y Telegram.
+- [x] **Fase 2:** Integración con **Telegram (TDLib)** como fuente adicional de fotos de perfil en alta resolución (sin root, con `api_id` y `api_hash` propios).
+- [x] **Fase 3:** Selección y alternancia de origen (`WA caché` / `WA HD` / `Telegram`) por contacto y priorización automática por resolución.

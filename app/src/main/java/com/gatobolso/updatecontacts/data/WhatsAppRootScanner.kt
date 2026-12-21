@@ -159,7 +159,9 @@ class WhatsAppRootScanner(private val context: Context) {
                         width = w,
                         height = h,
                         fileSizeBytes = remote.sizeBytes,
-                        matchedKey = matchedPhone ?: filename
+                        matchedKey = matchedPhone ?: filename,
+                        remoteId = remote.path.substringAfterLast('/'),
+                        remoteModifiedEpochSec = remote.modifiedEpochSec
                     )
                 }
             }
@@ -232,7 +234,9 @@ class WhatsAppRootScanner(private val context: Context) {
                 width = w,
                 height = h,
                 fileSizeBytes = dest.length(),
-                matchedKey = remote.path.substringAfterLast('/')
+                matchedKey = remote.path.substringAfterLast('/'),
+                remoteId = remote.path.substringAfterLast('/'),
+                remoteModifiedEpochSec = remote.modifiedEpochSec
             )
         }
         null

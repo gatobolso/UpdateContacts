@@ -62,6 +62,16 @@ class MainActivity : ComponentActivity() {
                     onOpenAccessibilitySettings = {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     },
+                    onOpenTelegramDialog = viewModel::openTelegramDialog,
+                    onDismissTelegramDialog = viewModel::dismissTelegramDialog,
+                    onConfigureTelegram = viewModel::configureTelegram,
+                    onResetTelegramCredentials = viewModel::resetTelegramCredentials,
+                    onSubmitTelegramPhone = viewModel::submitTelegramPhone,
+                    onSubmitTelegramCode = viewModel::submitTelegramCode,
+                    onSubmitTelegramPassword = viewModel::submitTelegramPassword,
+                    onLogoutTelegram = viewModel::logoutTelegram,
+                    onScanTelegram = viewModel::scanTelegramPhotos,
+                    onSelectSource = viewModel::selectCandidateSource,
                     onRefresh = viewModel::refreshEnvironment,
                     onScanCache = viewModel::scanWhatsAppCache,
                     onStartHd = viewModel::startHdAutomation,
@@ -78,6 +88,7 @@ class MainActivity : ComponentActivity() {
                     onRunDiagnostics = viewModel::runDiagnostics,
                     onClearLogs = viewModel::clearLogs,
                     onResetHistory = viewModel::resetProcessedHistory,
+                    onClearSavedPhotos = viewModel::clearSavedPhotos,
                     onConsumeMessage = viewModel::consumeMessage
                 )
             }

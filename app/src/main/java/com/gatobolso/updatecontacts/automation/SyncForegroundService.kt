@@ -19,6 +19,7 @@ import com.gatobolso.updatecontacts.MainActivity
 import com.gatobolso.updatecontacts.R
 import com.gatobolso.updatecontacts.data.ContactsRepository
 import com.gatobolso.updatecontacts.data.RootShellHelper
+import com.gatobolso.updatecontacts.data.SavedPhotosStore
 import com.gatobolso.updatecontacts.data.WhatsAppRootScanner
 import com.gatobolso.updatecontacts.model.AutomationState
 import com.gatobolso.updatecontacts.model.ContactEntry
@@ -45,12 +46,14 @@ class SyncForegroundService : Service() {
     private lateinit var scanner: WhatsAppRootScanner
     private lateinit var contactsRepo: ContactsRepository
     private lateinit var processedStore: ProcessedContactsStore
+    private lateinit var savedPhotosStore: SavedPhotosStore
 
     override fun onCreate() {
         super.onCreate()
         scanner = WhatsAppRootScanner(this)
         contactsRepo = ContactsRepository(this)
         processedStore = ProcessedContactsStore(this)
+        savedPhotosStore = SavedPhotosStore(this)
         ensureNotificationChannel()
     }
 
@@ -58,9 +61,11 @@ class SyncForegroundService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 AutomationBus.requestStop()
-                workerJob?.cancel()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                val activeJob = workerJob
+                if (activeJob == null || !activeJob.isActive) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_START -> {
@@ -336,16 +341,12 @@ class SyncForegroundService : Service() {
                 } else {
                     "Completado: ${snap.foundCount} fotos capturadas de $processed contactos."
                 }
-                AutomationBus.finish(finalState, processed, summary)
 
-                // Return user to UpdateContacts
-                runCatching {
-                    startActivity(
-                        Intent(this@SyncForegroundService, MainActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        }
-                    )
-                }
+                // Close WhatsApp cleanly (dismiss photo viewer / contact info / chat),
+                // return to UpdateContacts, and kill WhatsApp's background process.
+                closeWhatsAppCleanly(pkgInfo.packageName)
+
+                AutomationBus.finish(finalState, processed, summary)
             } catch (t: Throwable) {
                 AutomationBus.finish(
                     AutomationState.CANCELLED,
@@ -365,18 +366,19 @@ class SyncForegroundService : Service() {
         candidate: PhotoCandidate,
         settings: SyncSettings
     ) {
+        val persisted = savedPhotosStore.savePhoto(candidate, File(candidate.localFilePath)).candidate
         var autoUpdated = false
         if (settings.autoApplyOnHdCapture && contact.writableRawContactId != null) {
             val res = contactsRepo.applyContactPhoto(
                 contact.writableRawContactId,
-                File(candidate.localFilePath)
+                File(persisted.localFilePath)
             )
             autoUpdated = res.isSuccess
         }
-        AutomationBus.recordCandidate(contact.id, candidate, autoUpdated)
+        AutomationBus.recordCandidate(contact.id, persisted, autoUpdated)
         processedStore.markProcessed(contact.id)
         AutomationBus.appendLog(
-            "Foto [${candidate.source.label}]: ${contact.displayName} → ${candidate.matchedKey} (${candidate.resolutionLabel})" +
+            "Foto [${persisted.source.label}]: ${contact.displayName} → ${persisted.matchedKey} (${persisted.resolutionLabel})" +
                 if (autoUpdated) " · aplicada" else ""
         )
     }
@@ -421,6 +423,32 @@ class SyncForegroundService : Service() {
             startActivity(fallbackIntent)
             true
         }.getOrDefault(false)
+    }
+
+    private suspend fun closeWhatsAppCleanly(packageName: String) {
+        // 1. Step back out of PHOTO_VIEWER / CONTACT_INFO / CONVERSATION so no photo stays open
+        val acc = WhatsAppAccessibilityService.instance
+        if (acc != null) {
+            repeat(6) {
+                val screen = acc.detectScreen(packageName)
+                if (screen == WhatsAppScreen.NOT_FOREGROUND) return@repeat
+                acc.navigateBack()
+                delay(300L)
+            }
+        }
+
+        // 2. Return user to UpdateContacts
+        runCatching {
+            startActivity(
+                Intent(this@SyncForegroundService, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            )
+        }
+        delay(350L)
+
+        // 3. Kill WhatsApp's background process via root (keeps push notifications working)
+        RootShellHelper.killBackgroundAppViaRoot(packageName)
     }
 
     private suspend fun waitUntil(timeoutMs: Long, stepMs: Long, condition: () -> Boolean): Boolean {

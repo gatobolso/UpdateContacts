@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "com.gatobolso.updatecontacts"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
@@ -55,6 +55,8 @@ dependencies {
 
     implementation(libs.libsu.core)
     implementation(libs.libsu.io)
+    implementation(libs.tdlib.core)
+    implementation(libs.tdlib.ktx)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

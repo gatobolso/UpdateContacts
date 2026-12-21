@@ -133,6 +133,17 @@ object RootShellHelper {
         }.getOrDefault(false)
     }
 
+    /**
+     * Kills an app's background process via root without setting Android's stopped flag,
+     * so push notifications keep working normally.
+     */
+    suspend fun killBackgroundAppViaRoot(packageName: String): Boolean = withContext(Dispatchers.IO) {
+        if (packageName.isBlank() || packageName.contains("'")) return@withContext false
+        runCatching {
+            Shell.cmd("am kill '$packageName'").exec().isSuccess
+        }.getOrDefault(false)
+    }
+
     suspend fun tapCoordinates(x: Int, y: Int): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             Shell.cmd("input tap $x $y").exec().isSuccess
