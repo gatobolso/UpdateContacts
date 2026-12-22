@@ -27,6 +27,7 @@ import com.gatobolso.updatecontacts.model.PhotoCandidate
 import com.gatobolso.updatecontacts.model.PhotoSource
 import com.gatobolso.updatecontacts.model.SyncSettings
 import com.gatobolso.updatecontacts.model.WhatsAppPackageInfo
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -230,6 +231,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 AutomationBus.appendLog("Acceso root no disponible o denegado.")
             }
         }
+    }
+
+    fun enableAccessibilityViaRoot(onFallbackOpenSettings: () -> Unit) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            if (WhatsAppAccessibilityService.isConnected.value) {
+                _uiState.update {
+                    it.copy(
+                        isAccessibilityEnabled = true,
+                        isAccessibilityEnabledInSettings = true
+                    )
+                }
+                showMessage("Accesibilidad ya está activa.")
+                return@launch
+            }
+
+            val hasRoot = RootShellHelper.checkRootAccess()
+            _uiState.update { it.copy(hasRootAccess = hasRoot) }
+            if (!hasRoot) {
+                onFallbackOpenSettings()
+                return@launch
+            }
+
+            val enabled = RootShellHelper.enableAccessibilityServiceViaRoot(
+                packageName = app.packageName,
+                serviceClassName = WhatsAppAccessibilityService::class.java.name
+            )
+            if (!enabled) {
+                AutomationBus.appendLog("No se pudo activar Accesibilidad vía root; abriendo Ajustes.")
+                onFallbackOpenSettings()
+                return@launch
+            }
+
+            val connected = waitForAccessibilityConnection(timeoutMs = 2500L)
+            val inSettings = isAccessibilityServiceEnabledInSettings(app)
+            _uiState.update {
+                it.copy(
+                    isAccessibilityEnabled = connected,
+                    isAccessibilityEnabledInSettings = inSettings
+                )
+            }
+            if (connected) {
+                AutomationBus.appendLog("Servicio de accesibilidad activado vía root.")
+                showMessage("Accesibilidad activada automáticamente con root.")
+            } else if (inSettings) {
+                AutomationBus.appendLog("Accesibilidad habilitada en sistema; esperando conexión.")
+                showMessage("Accesibilidad habilitada; conectando servicio...")
+            } else {
+                onFallbackOpenSettings()
+            }
+        }
+    }
+
+    private suspend fun waitForAccessibilityConnection(timeoutMs: Long): Boolean {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            if (WhatsAppAccessibilityService.isConnected.value) return true
+            delay(150L)
+        }
+        return WhatsAppAccessibilityService.isConnected.value
     }
 
     fun loadContacts() {
@@ -532,9 +593,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (!state.isAccessibilityEnabled) {
-            _uiState.update { it.copy(showAccessibilityGuide = true) }
+            viewModelScope.launch {
+                val app = getApplication<Application>()
+                val enabled = RootShellHelper.enableAccessibilityServiceViaRoot(
+                    packageName = app.packageName,
+                    serviceClassName = WhatsAppAccessibilityService::class.java.name
+                )
+                val connected = if (enabled) waitForAccessibilityConnection(timeoutMs = 2500L) else false
+                val inSettings = isAccessibilityServiceEnabledInSettings(app)
+                _uiState.update {
+                    it.copy(
+                        isAccessibilityEnabled = connected,
+                        isAccessibilityEnabledInSettings = inSettings
+                    )
+                }
+                if (connected) {
+                    AutomationBus.appendLog("Servicio de accesibilidad activado automáticamente vía root.")
+                    launchHdBatch(_uiState.value)
+                } else {
+                    _uiState.update { it.copy(showAccessibilityGuide = true) }
+                }
+            }
             return
         }
+
+        launchHdBatch(state)
+    }
+
+    private fun launchHdBatch(state: MainUiState) {
         if (state.installedWhatsApps.none { it.packageName == state.settings.targetPackage }) {
             showMessage("WhatsApp no está instalado en este dispositivo.")
             return

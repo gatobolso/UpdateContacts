@@ -59,6 +59,11 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     onCheckRoot = viewModel::checkRoot,
+                    onActivateAccessibility = {
+                        viewModel.enableAccessibilityViaRoot {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }
+                    },
                     onOpenAccessibilitySettings = {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     },

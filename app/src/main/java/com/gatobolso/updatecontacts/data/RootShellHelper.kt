@@ -144,6 +144,59 @@ object RootShellHelper {
         }.getOrDefault(false)
     }
 
+    /**
+     * Unlocks restricted settings (Android 13+/HyperOS) and enables the given
+     * AccessibilityService via root while preserving all other enabled services.
+     */
+    suspend fun enableAccessibilityServiceViaRoot(
+        packageName: String,
+        serviceClassName: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (packageName.isBlank() || serviceClassName.isBlank() ||
+            packageName.contains("'") || serviceClassName.contains("'")
+        ) {
+            return@withContext false
+        }
+        val fullComponent = "$packageName/$serviceClassName"
+        val shortComponent = if (serviceClassName.startsWith("$packageName.")) {
+            "$packageName/${serviceClassName.removePrefix(packageName)}"
+        } else {
+            fullComponent
+        }
+
+        runCatching {
+            // Allow restricted settings on Android 13–16 / HyperOS (may fail harmlessly on older APIs)
+            Shell.cmd("appops set '$packageName' ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null").exec()
+
+            val currentOut = Shell.cmd("settings get secure enabled_accessibility_services").exec()
+            val raw = currentOut.out.firstOrNull()?.trim().orEmpty()
+            val existing = raw
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                ?.split(':')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                ?.toMutableList()
+                ?: mutableListOf()
+
+            val alreadyPresent = existing.any {
+                it.equals(fullComponent, ignoreCase = true) ||
+                    it.equals(shortComponent, ignoreCase = true)
+            }
+            if (!alreadyPresent) {
+                existing.add(fullComponent)
+            }
+
+            val updatedList = existing.joinToString(":")
+            val putServices = Shell.cmd(
+                "settings put secure enabled_accessibility_services '$updatedList'"
+            ).exec()
+            val enableMaster = Shell.cmd(
+                "settings put secure accessibility_enabled 1"
+            ).exec()
+            putServices.isSuccess && enableMaster.isSuccess
+        }.getOrDefault(false)
+    }
+
     suspend fun tapCoordinates(x: Int, y: Int): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             Shell.cmd("input tap $x $y").exec().isSuccess

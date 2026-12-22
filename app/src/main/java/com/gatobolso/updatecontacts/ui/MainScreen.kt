@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,6 +50,9 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -56,6 +61,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -74,11 +80,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,7 +110,9 @@ import com.gatobolso.updatecontacts.model.ContactMatchItem
 import com.gatobolso.updatecontacts.model.MatchStatus
 import com.gatobolso.updatecontacts.model.PhotoSource
 import com.gatobolso.updatecontacts.model.SyncSettings
+import com.gatobolso.updatecontacts.model.WhatsAppPackageInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
@@ -116,6 +126,7 @@ fun MainScreen(
     state: MainUiState,
     onRequestContactsPermission: () -> Unit,
     onCheckRoot: () -> Unit,
+    onActivateAccessibility: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenTelegramDialog: () -> Unit,
     onDismissTelegramDialog: () -> Unit,
@@ -149,6 +160,11 @@ fun MainScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showSettings by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+
+    val hasMissingRequirements = !state.hasContactsPermission ||
+        state.hasRootAccess != true ||
+        !state.isAccessibilityEnabled
 
     LaunchedEffect(state.message) {
         val msg = state.message
@@ -188,16 +204,24 @@ fun MainScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text("UpdateContacts", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            text = "WhatsApp (Root) · Telegram (TDLib)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text("UpdateContacts", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            if (showSearch) {
+                                onSearchChange("")
+                                showSearch = false
+                            } else {
+                                showSearch = true
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (showSearch) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = "Buscar"
+                        )
+                    }
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Default.Refresh, contentDescription = "Recargar")
                     }
@@ -205,7 +229,20 @@ fun MainScreen(
                         Icon(Icons.Default.Terminal, contentDescription = "Logs y diagnóstico")
                     }
                     IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Ajustes")
+                        if (hasMissingRequirements) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(8.dp)
+                                    )
+                                }
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = "Ajustes y requisitos")
+                            }
+                        } else {
+                            Icon(Icons.Default.Settings, contentDescription = "Ajustes y requisitos")
+                        }
                     }
                 }
             )
@@ -266,94 +303,15 @@ fun MainScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Compact status badges
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StatusPill(
-                    icon = Icons.Default.Contacts,
-                    label = if (state.hasContactsPermission) "Contactos OK" else "Permiso contactos",
-                    active = state.hasContactsPermission,
-                    onClick = onRequestContactsPermission
-                )
-                StatusPill(
-                    icon = Icons.Default.Security,
-                    label = when (state.hasRootAccess) {
-                        true -> "Root OK"
-                        false -> "Sin Root"
-                        null -> "Comprobando root..."
-                    },
-                    active = state.hasRootAccess == true,
-                    onClick = onCheckRoot
-                )
-                StatusPill(
-                    icon = Icons.Default.AccessibilityNew,
-                    label = when {
-                        state.isAccessibilityEnabled -> "Accesibilidad OK"
-                        state.isAccessibilityEnabledInSettings -> "Conectando accesibilidad..."
-                        else -> "Activar accesibilidad"
-                    },
-                    active = state.isAccessibilityEnabled,
-                    onClick = onOpenAccessibilitySettings
-                )
-                StatusPill(
-                    icon = Icons.AutoMirrored.Filled.Send,
-                    label = when (state.telegramAuthState) {
-                        is TelegramAuthState.Ready -> "Telegram OK"
-                        is TelegramAuthState.Connecting -> "Telegram..."
-                        is TelegramAuthState.WaitCode -> "Telegram: código"
-                        is TelegramAuthState.WaitPassword -> "Telegram: 2FA"
-                        is TelegramAuthState.WaitPhoneNumber -> "Conectar Telegram"
-                        is TelegramAuthState.Error -> "Telegram error"
-                        is TelegramAuthState.NeedsCredentials -> "Config. Telegram"
-                    },
-                    active = state.telegramAuthState is TelegramAuthState.Ready,
-                    onClick = onOpenTelegramDialog
-                )
-            }
-
-            // WhatsApp package selector if both standard & Business exist
-            if (state.installedWhatsApps.size > 1) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    state.installedWhatsApps.forEach { pkg ->
-                        FilterChip(
-                            selected = state.settings.targetPackage == pkg.packageName,
-                            onClick = { onUpdateSettings { it.copy(targetPackage = pkg.packageName) } },
-                            label = { Text(pkg.displayName) }
-                        )
-                    }
-                }
-            }
-
-            // Main action buttons
+            // Compact action bar (requirements & status live in Ajustes)
             val isAutomating = state.automation.state == AutomationState.RUNNING ||
                 state.automation.state == AutomationState.PAUSED
-            val missingHdRequirements = remember(
-                state.hasContactsPermission,
-                state.hasRootAccess,
-                state.isAccessibilityEnabled
-            ) {
-                buildList {
-                    if (!state.hasContactsPermission) add("Contactos")
-                    if (state.hasRootAccess != true) add("Root")
-                    if (!state.isAccessibilityEnabled) add("Accesibilidad")
-                }
-            }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -362,41 +320,45 @@ fun MainScreen(
                     FilledTonalButton(
                         onClick = onScanCache,
                         enabled = !state.isScanningCache && state.hasContactsPermission,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
                         if (state.isScanningCache) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
-                        Spacer(Modifier.width(6.dp))
-                        Text("WA caché", maxLines = 1)
+                        Spacer(Modifier.width(4.dp))
+                        Text("WA caché", maxLines = 1, style = MaterialTheme.typography.labelLarge)
                     }
 
                     FilledTonalButton(
                         onClick = onScanTelegram,
                         enabled = !state.isScanningTelegram && state.hasContactsPermission,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
                         if (state.isScanningTelegram) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp
                             )
                         } else {
                             Icon(
                                 Icons.AutoMirrored.Filled.Send,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
-                        Spacer(Modifier.width(6.dp))
-                        Text("Telegram", maxLines = 1)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Telegram", maxLines = 1, style = MaterialTheme.typography.labelLarge)
                     }
 
                     Button(
@@ -408,12 +370,14 @@ fun MainScreen(
                             }
                         },
                         enabled = !isAutomating,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("WA HD", maxLines = 1)
+                        Text("WA HD", maxLines = 1, style = MaterialTheme.typography.labelLarge)
                     }
                 }
 
@@ -425,7 +389,7 @@ fun MainScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(2.dp))
                         if (total > 0) {
                             LinearProgressIndicator(
                                 progress = { done.toFloat() / total.toFloat() },
@@ -435,12 +399,6 @@ fun MainScreen(
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
                     }
-                } else if (missingHdRequirements.isNotEmpty() && !isAutomating) {
-                    Text(
-                        text = "Para WA HD falta activar: ${missingHdRequirements.joinToString(", ")}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
 
@@ -453,68 +411,81 @@ fun MainScreen(
                 )
             }
 
-            // Search + filter row
-            OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = onSearchChange,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                singleLine = true,
-                placeholder = { Text("Buscar contacto o teléfono...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (state.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Limpiar")
+            // Collapsible search field
+            if (showSearch || state.searchQuery.isNotEmpty()) {
+                OutlinedTextField(
+                    value = state.searchQuery,
+                    onValueChange = onSearchChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    singleLine = true,
+                    placeholder = { Text("Buscar contacto o teléfono...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (state.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Limpiar")
+                            }
                         }
                     }
-                }
-            )
+                )
+            }
 
+            // Compact filter chips row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ContactFilter.entries.forEach { chip ->
                     FilterChip(
                         selected = state.filter == chip,
                         onClick = { onFilterChange(chip) },
-                        label = { Text(chip.label) }
+                        label = {
+                            Text(
+                                chip.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1
+                            )
+                        },
+                        modifier = Modifier.height(34.dp)
                     )
                 }
             }
 
-            // Always-visible "Seleccionar todos" bar
+            // Compact "Seleccionar todos" bar
             if (filteredItems.isNotEmpty() || totalSelectedCount > 0) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .clickable(enabled = filteredItems.isNotEmpty()) {
                             onSelectAllVisible(filteredItems)
                         }
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                        .padding(start = 4.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(
                         checked = allVisibleSelected,
                         onCheckedChange = { onSelectAllVisible(filteredItems) },
-                        enabled = filteredItems.isNotEmpty()
+                        enabled = filteredItems.isNotEmpty(),
+                        modifier = Modifier.size(32.dp)
                     )
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         text = if (allVisibleSelected) {
                             "Deseleccionar todos (${filteredItems.size})"
                         } else {
                             "Seleccionar todos (${filteredItems.size})"
                         },
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
@@ -523,13 +494,13 @@ fun MainScreen(
                     if (totalSelectedCount > 0) {
                         Text(
                             text = "$totalSelectedCount sel.",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
                         IconButton(
                             onClick = onClearSelection,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 Icons.Default.Close,
@@ -597,6 +568,19 @@ fun MainScreen(
             settings = state.settings,
             processedCount = state.processedCountHistory,
             savedPhotosCount = state.savedPhotosCount,
+            hasContactsPermission = state.hasContactsPermission,
+            hasRootAccess = state.hasRootAccess,
+            isAccessibilityEnabled = state.isAccessibilityEnabled,
+            isAccessibilityEnabledInSettings = state.isAccessibilityEnabledInSettings,
+            telegramAuthState = state.telegramAuthState,
+            installedWhatsApps = state.installedWhatsApps,
+            onRequestContactsPermission = onRequestContactsPermission,
+            onCheckRoot = onCheckRoot,
+            onOpenAccessibilitySettings = onActivateAccessibility,
+            onOpenTelegramDialog = {
+                showSettings = false
+                onOpenTelegramDialog()
+            },
             onUpdateSettings = onUpdateSettings,
             onResetHistory = onResetHistory,
             onClearSavedPhotos = onClearSavedPhotos,
@@ -869,44 +853,6 @@ private fun TelegramDialog(
             }
         }
     )
-}
-
-@Composable
-private fun StatusPill(
-    icon: ImageVector,
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    val container = if (active) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.errorContainer
-    }
-    val content = if (active) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onErrorContainer
-    }
-    Surface(
-        color = container,
-        contentColor = content,
-        shape = RoundedCornerShape(50),
-        modifier = Modifier.clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = if (active) Icons.Default.CheckCircle else icon,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-        }
-    }
 }
 
 @Composable
@@ -1323,154 +1269,369 @@ private fun SettingsBottomSheet(
     settings: SyncSettings,
     processedCount: Int,
     savedPhotosCount: Int,
+    hasContactsPermission: Boolean,
+    hasRootAccess: Boolean?,
+    isAccessibilityEnabled: Boolean,
+    isAccessibilityEnabledInSettings: Boolean,
+    telegramAuthState: TelegramAuthState,
+    installedWhatsApps: List<WhatsAppPackageInfo>,
+    onRequestContactsPermission: () -> Unit,
+    onCheckRoot: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenTelegramDialog: () -> Unit,
     onUpdateSettings: ((SyncSettings) -> SyncSettings) -> Unit,
     onResetHistory: () -> Unit,
     onClearSavedPhotos: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+
+    val dismissSmoothly: () -> Unit = {
+        scope.launch {
+            sheetState.hide()
+            onDismiss()
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .navigationBarsPadding()
         ) {
-            Text("Ajustes de actualización", style = MaterialTheme.typography.titleLarge)
-
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-                )
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Icon(
-                        Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        "Abrir perfiles seguidos de forma automática en WhatsApp puede activar límites. Usa lotes pequeños y pausas entre contactos. Telegram (TDLib) no requiere root ni abrir la UI.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-
-            SettingSwitchRow(
-                title = "Solo contactos sin foto",
-                subtitle = "No sobrescribir contactos que ya tienen imagen",
-                checked = settings.onlyWithoutPhoto,
-                onCheckedChange = { checked -> onUpdateSettings { it.copy(onlyWithoutPhoto = checked) } }
-            )
-
-            SettingSwitchRow(
-                title = "Aplicar automáticamente en modo HD",
-                subtitle = "Guarda cada foto en el contacto al instante tras descargarla",
-                checked = settings.autoApplyOnHdCapture,
-                onCheckedChange = { checked -> onUpdateSettings { it.copy(autoApplyOnHdCapture = checked) } }
-            )
-
-            SettingSwitchRow(
-                title = "Omitir contactos ya procesados",
-                subtitle = "Historial actual: $processedCount contactos",
-                checked = settings.skipAlreadyProcessed,
-                onCheckedChange = { checked -> onUpdateSettings { it.copy(skipAlreadyProcessed = checked) } }
-            )
-
-            if (processedCount > 0) {
-                OutlinedButton(onClick = onResetHistory) {
-                    Text("Reiniciar historial")
-                }
-            }
-
+            // Fixed header so dragging/tapping close never fights the scrollable body
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Fotos guardadas en la app",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        "$savedPhotosCount foto(s) guardadas de WhatsApp y Telegram",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Text(
+                    "Ajustes y requisitos",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = dismissSmoothly) {
+                    Icon(Icons.Default.Close, contentDescription = "Cerrar")
                 }
-                if (savedPhotosCount > 0) {
-                    TextButton(onClick = onClearSavedPhotos) {
-                        Text("Borrar")
+            }
+            HorizontalDivider()
+
+            // Disable stretch overscroll inside the sheet so swipe-down-to-dismiss feels smooth
+            CompositionLocalProvider(LocalOverscrollFactory provides null) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = 12.dp,
+                        bottom = 24.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        Text(
+                            "Requisitos y conexiones",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RequirementTile(
+                                    icon = Icons.Default.Contacts,
+                                    title = "Contactos",
+                                    status = if (hasContactsPermission) "Concedido" else "Tocar para permitir",
+                                    active = hasContactsPermission,
+                                    onClick = onRequestContactsPermission,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                RequirementTile(
+                                    icon = Icons.Default.Security,
+                                    title = "Root",
+                                    status = when (hasRootAccess) {
+                                        true -> "Disponible"
+                                        false -> "Sin acceso"
+                                        null -> "Comprobando..."
+                                    },
+                                    active = hasRootAccess == true,
+                                    onClick = onCheckRoot,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RequirementTile(
+                                    icon = Icons.Default.AccessibilityNew,
+                                    title = "Accesibilidad",
+                                    status = when {
+                                        isAccessibilityEnabled -> "Activo"
+                                        isAccessibilityEnabledInSettings -> "Conectando..."
+                                        else -> "Activar (WA HD)"
+                                    },
+                                    active = isAccessibilityEnabled,
+                                    onClick = onOpenAccessibilitySettings,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                RequirementTile(
+                                    icon = Icons.AutoMirrored.Filled.Send,
+                                    title = "Telegram",
+                                    status = when (telegramAuthState) {
+                                        is TelegramAuthState.Ready -> "Conectado"
+                                        is TelegramAuthState.Connecting -> "Conectando..."
+                                        is TelegramAuthState.WaitCode -> "Esperando código"
+                                        is TelegramAuthState.WaitPassword -> "Verif. 2FA"
+                                        is TelegramAuthState.WaitPhoneNumber -> "Iniciar sesión"
+                                        is TelegramAuthState.Error -> "Error"
+                                        is TelegramAuthState.NeedsCredentials -> "Configurar"
+                                    },
+                                    active = telegramAuthState is TelegramAuthState.Ready,
+                                    onClick = onOpenTelegramDialog,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    if (installedWhatsApps.size > 1) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "App de WhatsApp objetivo",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    installedWhatsApps.forEach { pkg ->
+                                        FilterChip(
+                                            selected = settings.targetPackage == pkg.packageName,
+                                            onClick = { onUpdateSettings { it.copy(targetPackage = pkg.packageName) } },
+                                            label = { Text(pkg.displayName) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item { HorizontalDivider() }
+
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    "Abrir perfiles seguidos de forma automática en WhatsApp puede activar límites. Usa lotes pequeños y pausas entre contactos. Telegram (TDLib) no requiere root ni abrir la UI.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        SettingSwitchRow(
+                            title = "Solo contactos sin foto",
+                            subtitle = "No sobrescribir contactos que ya tienen imagen",
+                            checked = settings.onlyWithoutPhoto,
+                            onCheckedChange = { checked -> onUpdateSettings { it.copy(onlyWithoutPhoto = checked) } }
+                        )
+                    }
+
+                    item {
+                        SettingSwitchRow(
+                            title = "Aplicar automáticamente en modo HD",
+                            subtitle = "Guarda cada foto en el contacto al instante tras descargarla",
+                            checked = settings.autoApplyOnHdCapture,
+                            onCheckedChange = { checked -> onUpdateSettings { it.copy(autoApplyOnHdCapture = checked) } }
+                        )
+                    }
+
+                    item {
+                        SettingSwitchRow(
+                            title = "Omitir contactos ya procesados",
+                            subtitle = "Historial actual: $processedCount contactos",
+                            checked = settings.skipAlreadyProcessed,
+                            onCheckedChange = { checked -> onUpdateSettings { it.copy(skipAlreadyProcessed = checked) } }
+                        )
+                    }
+
+                    if (processedCount > 0) {
+                        item {
+                            OutlinedButton(onClick = onResetHistory) {
+                                Text("Reiniciar historial")
+                            }
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Fotos guardadas en la app",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    "$savedPhotosCount foto(s) guardadas de WhatsApp y Telegram",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (savedPhotosCount > 0) {
+                                TextButton(onClick = onClearSavedPhotos) {
+                                    Text("Borrar")
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Column {
+                            Text(
+                                "Pausa aleatoria (WhatsApp HD): ${settings.delayMinSeconds}s – ${settings.delayMaxSeconds}s",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Slider(
+                                value = settings.delayMinSeconds.toFloat(),
+                                onValueChange = { v ->
+                                    val minV = v.roundToInt().coerceIn(1, 15)
+                                    onUpdateSettings {
+                                        it.copy(
+                                            delayMinSeconds = minV,
+                                            delayMaxSeconds = max(minV, it.delayMaxSeconds)
+                                        )
+                                    }
+                                },
+                                valueRange = 1f..15f
+                            )
+                            Slider(
+                                value = settings.delayMaxSeconds.toFloat(),
+                                onValueChange = { v ->
+                                    val maxV = v.roundToInt().coerceIn(settings.delayMinSeconds, 25)
+                                    onUpdateSettings { it.copy(delayMaxSeconds = maxV) }
+                                },
+                                valueRange = 1f..25f
+                            )
+                        }
+                    }
+
+                    item {
+                        Column {
+                            Text(
+                                "Espera máxima por foto HD: ${settings.hdWaitTimeoutSeconds}s",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Slider(
+                                value = settings.hdWaitTimeoutSeconds.toFloat(),
+                                onValueChange = { v ->
+                                    onUpdateSettings { it.copy(hdWaitTimeoutSeconds = v.roundToInt().coerceIn(3, 15)) }
+                                },
+                                valueRange = 3f..15f
+                            )
+                        }
+                    }
+
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Tamaño máximo de lote (WA HD)", style = MaterialTheme.typography.bodyMedium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(10 to "10", 15 to "15", 25 to "25", 50 to "50", 0 to "Todos").forEach { (value, label) ->
+                                    FilterChip(
+                                        selected = settings.batchSize == value,
+                                        onClick = { onUpdateSettings { it.copy(batchSize = value) } },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
 
-            Column {
+@Composable
+private fun RequirementTile(
+    icon: ImageVector,
+    title: String,
+    status: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val container = if (active) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+    } else {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
+    }
+    val content = if (active) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onErrorContainer
+    }
+    Surface(
+        color = container,
+        contentColor = content,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (active) Icons.Default.CheckCircle else icon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "Pausa aleatoria (WhatsApp HD): ${settings.delayMinSeconds}s – ${settings.delayMaxSeconds}s",
-                    style = MaterialTheme.typography.bodyMedium
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Slider(
-                    value = settings.delayMinSeconds.toFloat(),
-                    onValueChange = { v ->
-                        val minV = v.roundToInt().coerceIn(1, 15)
-                        onUpdateSettings {
-                            it.copy(
-                                delayMinSeconds = minV,
-                                delayMaxSeconds = max(minV, it.delayMaxSeconds)
-                            )
-                        }
-                    },
-                    valueRange = 1f..15f
-                )
-                Slider(
-                    value = settings.delayMaxSeconds.toFloat(),
-                    onValueChange = { v ->
-                        val maxV = v.roundToInt().coerceIn(settings.delayMinSeconds, 25)
-                        onUpdateSettings { it.copy(delayMaxSeconds = maxV) }
-                    },
-                    valueRange = 1f..25f
-                )
-            }
-
-            Column {
                 Text(
-                    "Espera máxima por foto HD: ${settings.hdWaitTimeoutSeconds}s",
-                    style = MaterialTheme.typography.bodyMedium
+                    status,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Slider(
-                    value = settings.hdWaitTimeoutSeconds.toFloat(),
-                    onValueChange = { v ->
-                        onUpdateSettings { it.copy(hdWaitTimeoutSeconds = v.roundToInt().coerceIn(3, 15)) }
-                    },
-                    valueRange = 3f..15f
-                )
-            }
-
-            Text("Tamaño máximo de lote (WA HD)", style = MaterialTheme.typography.bodyMedium)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(10 to "10", 15 to "15", 25 to "25", 50 to "50", 0 to "Todos").forEach { (value, label) ->
-                    FilterChip(
-                        selected = settings.batchSize == value,
-                        onClick = { onUpdateSettings { it.copy(batchSize = value) } },
-                        label = { Text(label) }
-                    )
-                }
             }
         }
     }
