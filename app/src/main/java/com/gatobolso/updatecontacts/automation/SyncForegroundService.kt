@@ -25,6 +25,7 @@ import com.gatobolso.updatecontacts.model.AutomationState
 import com.gatobolso.updatecontacts.model.ContactEntry
 import com.gatobolso.updatecontacts.model.MatchStatus
 import com.gatobolso.updatecontacts.model.PhotoCandidate
+import com.gatobolso.updatecontacts.model.PhotoSource
 import com.gatobolso.updatecontacts.model.SyncSettings
 import com.gatobolso.updatecontacts.model.WhatsAppPackageInfo
 import kotlinx.coroutines.CoroutineScope
@@ -108,11 +109,11 @@ class SyncForegroundService : Service() {
 
             try {
                 val hasRoot = RootShellHelper.checkRootAccess()
-                if (!hasRoot) {
+                if (!hasRoot && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                     AutomationBus.finish(
                         AutomationState.CANCELLED,
                         0,
-                        "No se concedió acceso root."
+                        "Sin root se requiere Android 11+ para capturar fotos de WhatsApp."
                     )
                     return@launch
                 }
@@ -126,7 +127,13 @@ class SyncForegroundService : Service() {
                     return@launch
                 }
 
-                AutomationBus.appendLog("Iniciando lote HD de $total contactos (${pkgInfo.displayName})")
+                if (hasRoot) {
+                    AutomationBus.appendLog("--- Iniciando lote HD (root) de $total contactos (${pkgInfo.displayName}) ---")
+                } else {
+                    AutomationBus.appendLog("--- Iniciando lote sin root (captura por accesibilidad) de $total contactos (${pkgInfo.displayName}) ---")
+                }
+
+                var previousHeaderText: String? = null
 
                 for ((index, contact) in queue.withIndex()) {
                     while (AutomationBus.paused && !AutomationBus.stopRequested) {
@@ -140,10 +147,24 @@ class SyncForegroundService : Service() {
                     AutomationBus.updateStep(contact.displayName, "Abriendo chat ($number/$total)...", processed)
                     updateNotification("Procesando $label")
 
-                    // Snapshot BEFORE opening this contact's chat
-                    val beforeSnapshot = scanner.takeSnapshot(pkgInfo.packageName)
+                    // In non-root mode, back out of any leftover PHOTO_VIEWER / CONTACT_INFO / CONVERSATION
+                    // BEFORE launching the next chat so WhatsApp never leaves the previous contact on screen!
+                    if (!hasRoot) {
+                        val accBefore = WhatsAppAccessibilityService.instance
+                        if (accBefore != null) {
+                            repeat(4) {
+                                val s = accBefore.detectScreen(pkgInfo.packageName)
+                                if (s == WhatsAppScreen.NOT_FOREGROUND || s == WhatsAppScreen.CHATS_LIST) return@repeat
+                                accBefore.navigateBack()
+                                delay(250L)
+                            }
+                        }
+                    }
 
-                    val launched = launchWhatsAppChat(contact, pkgInfo)
+                    // Snapshot BEFORE opening this contact's chat (root mode only)
+                    val beforeSnapshot = if (hasRoot) scanner.takeSnapshot(pkgInfo.packageName) else emptyMap()
+
+                    val launched = launchWhatsAppChat(contact, pkgInfo, hasRoot)
                     if (!launched) {
                         AutomationBus.incrementSkipped(contact.id, MatchStatus.ERROR, "No se pudo abrir chat")
                         AutomationBus.appendLog("ERROR abriendo chat de ${contact.displayName}")
@@ -151,19 +172,39 @@ class SyncForegroundService : Service() {
                         continue
                     }
 
+                    // Give WhatsApp a short beat to process the intent so we don't read a stale previous screen
+                    delay(450L)
+
                     // Wait explicitly until WhatsApp is inside a real CONVERSATION screen (NOT Chats list!)
                     var inConversation = false
                     var notOnWhatsApp = false
+                    var triedPhoneFallback = false
                     val waitStart = System.currentTimeMillis()
-                    while (!AutomationBus.stopRequested && System.currentTimeMillis() - waitStart < 5000L) {
+                    while (!AutomationBus.stopRequested && System.currentTimeMillis() - waitStart < 6500L) {
                         val accNow = WhatsAppAccessibilityService.instance ?: break
+                        val screenNow = accNow.detectScreen(pkgInfo.packageName)
                         if (accNow.hasNotOnWhatsAppDialog()) {
                             notOnWhatsApp = true
                             break
                         }
-                        if (accNow.detectScreen(pkgInfo.packageName) == WhatsAppScreen.CONVERSATION) {
-                            inConversation = true
-                            break
+                        if (screenNow == WhatsAppScreen.CONVERSATION) {
+                            val headerNow = accNow.getConversationHeaderText(pkgInfo.packageName)
+                            // Avoid latching onto the previous contact's stale chat if WA is still transitioning
+                            val isStale = !headerNow.isNullOrBlank() &&
+                                headerNow == previousHeaderText &&
+                                System.currentTimeMillis() - waitStart < 2000L
+                            if (!isStale) {
+                                inConversation = true
+                                break
+                            }
+                        }
+                        // Non-root fallback: if chat isn't open after 2.2s (even if stuck on CHATS_LIST),
+                        // try the alternative launch method (profileMimeType)
+                        if (!hasRoot && !triedPhoneFallback &&
+                            System.currentTimeMillis() - waitStart > 2200L
+                        ) {
+                            triedPhoneFallback = true
+                            launchWhatsAppProfileMime(contact, pkgInfo)
                         }
                         delay(250L)
                     }
@@ -184,7 +225,7 @@ class SyncForegroundService : Service() {
                             MatchStatus.SKIPPED_NO_PHOTO,
                             "No abrió el chat ($screenNow)"
                         )
-                        AutomationBus.appendLog("Omitido: ${contact.displayName} (pantalla=$screenNow)")
+                        AutomationBus.appendLog("Omitido: ${contact.displayName} (no abrió el chat)")
                         processed++
                         continue
                     }
@@ -198,108 +239,146 @@ class SyncForegroundService : Service() {
                         return@launch
                     }
 
-                    val headerName = acc.getConversationHeaderText(pkgInfo.packageName)
-                    AutomationBus.appendLog("Chat abierto [$number/$total]: esperado='${contact.displayName}' | WA='${headerName ?: "?"}'")
+                    previousHeaderText = acc.getConversationHeaderText(pkgInfo.packageName)
 
-                    // Step 2: Tap chat header to open Contact Info and wait for CONTACT_INFO screen
-                    AutomationBus.updateStep(contact.displayName, "Abriendo info del contacto...", processed)
-                    acc.clickChatHeader(pkgInfo.packageName)
-
-                    val inContactInfo = waitUntil(timeoutMs = 3500L, stepMs = 250L) {
-                        val screen = WhatsAppAccessibilityService.instance?.detectScreen(pkgInfo.packageName)
-                        screen == WhatsAppScreen.CONTACT_INFO || screen == WhatsAppScreen.PHOTO_VIEWER
-                    }
-
-                    if (!inContactInfo) {
-                        AutomationBus.appendLog("No se abrió Info para ${contact.displayName}; probando caché existente...")
-                        val existing = scanner.findBestExistingPhotoForContact(contact, pkgInfo.packageName)
-                        if (existing != null) {
-                            handleCapturedCandidate(contact, existing, settings)
-                        } else {
-                            AutomationBus.incrementSkipped(contact.id, MatchStatus.SKIPPED_NO_PHOTO, "No se abrió info")
-                        }
-                        processed++
-                        continue
-                    }
-
-                    delay(400L)
-                    if (AutomationBus.stopRequested) break
-
-                    // Step 3: Tap profile photo to trigger full-resolution download into WhatsApp cache
-                    AutomationBus.updateStep(contact.displayName, "Cargando foto en HD...", processed)
-                    var clickedPhoto = acc.clickProfilePhoto(pkgInfo.packageName)
-                    if (!clickedPhoto) {
-                        delay(450L)
-                        clickedPhoto = acc.clickProfilePhoto(pkgInfo.packageName)
-                    }
-                    if (!clickedPhoto) {
-                        AutomationBus.appendLog("No se encontró avatar para pulsar en ${contact.displayName}")
-                    }
-
-                    // Step 4: Poll WhatsApp's private directories for the newly written/enlarged image
                     val timeoutMs = settings.hdWaitTimeoutSeconds.coerceIn(3, 15) * 1000L
-                    val pollStart = System.currentTimeMillis()
-                    var capturedPair = scanner.findUpdatedPhotoSince(
-                        contact = contact,
-                        packageName = pkgInfo.packageName,
-                        beforeSnapshot = beforeSnapshot,
-                        excludedPaths = capturedRemotePaths
-                    )
                     var noPhotoDetected = false
-                    var retriedPhotoTap = false
-
-                    while (capturedPair == null &&
-                        !AutomationBus.stopRequested &&
-                        (System.currentTimeMillis() - pollStart) < timeoutMs
-                    ) {
-                        if (acc.hasNoPhotoIndicator()) {
-                            noPhotoDetected = true
-                            break
-                        }
-                        // If still on CONTACT_INFO after 1.3s, try tapping the profile photo once more
-                        if (!retriedPhotoTap &&
-                            System.currentTimeMillis() - pollStart > 1300L &&
-                            acc.detectScreen(pkgInfo.packageName) == WhatsAppScreen.CONTACT_INFO
-                        ) {
-                            retriedPhotoTap = true
-                            acc.clickProfilePhoto(pkgInfo.packageName)
-                        }
-                        delay(450L)
-                        capturedPair = scanner.findUpdatedPhotoSince(
-                            contact = contact,
-                            packageName = pkgInfo.packageName,
-                            beforeSnapshot = beforeSnapshot,
-                            excludedPaths = capturedRemotePaths
-                        )
-                    }
-
                     var finalCandidate: PhotoCandidate? = null
-                    if (capturedPair != null) {
-                        delay(350L)
-                        val refreshed = scanner.findUpdatedPhotoSince(
+
+                    if (!hasRoot) {
+                        // Non-root mode: capture the small avatar directly from CONVERSATION toolbar
+                        // (WhatsApp 2.26+ sets FLAG_SECURE on both ViewProfilePhoto and CONTACT_INFO).
+                        AutomationBus.updateStep(contact.displayName, "Capturando avatar del chat...", processed)
+                        val shotsDir = File(cacheDir, "wa_screenshot").apply { mkdirs() }
+                        val outFile = File(shotsDir, "wa_chat_avatar_${contact.id}_${System.currentTimeMillis()}.jpg")
+                        val captureDeadline = System.currentTimeMillis() + minOf(timeoutMs, 5000L)
+
+                        while (!AutomationBus.stopRequested && System.currentTimeMillis() < captureDeadline) {
+                            when (val res = acc.captureAvatarFromConversation(pkgInfo.packageName, outFile)) {
+                                is ScreenshotCaptureResult.Success -> {
+                                    finalCandidate = PhotoCandidate(
+                                        contactId = contact.id,
+                                        source = PhotoSource.WHATSAPP_HD,
+                                        localFilePath = res.file.absolutePath,
+                                        width = res.width,
+                                        height = res.height,
+                                        fileSizeBytes = res.file.length(),
+                                        matchedKey = "avatar_chat",
+                                        remoteModifiedEpochSec = System.currentTimeMillis() / 1000L
+                                    )
+                                    break
+                                }
+                                is ScreenshotCaptureResult.NoPhoto -> {
+                                    noPhotoDetected = true
+                                    break
+                                }
+                                is ScreenshotCaptureResult.Failed -> {
+                                    AutomationBus.appendLog("Captura fallida (${contact.displayName}): ${res.reason}")
+                                    break
+                                }
+                                is ScreenshotCaptureResult.Retry -> {
+                                    delay(1150L)
+                                }
+                            }
+                        }
+                    } else {
+                        // Step 2 (root mode): Tap chat header to open Contact Info and wait for CONTACT_INFO screen
+                        AutomationBus.updateStep(contact.displayName, "Abriendo info del contacto...", processed)
+                        acc.clickChatHeader(pkgInfo.packageName)
+
+                        val inContactInfo = waitUntil(timeoutMs = 3500L, stepMs = 250L) {
+                            val screen = WhatsAppAccessibilityService.instance?.detectScreen(pkgInfo.packageName)
+                            screen == WhatsAppScreen.CONTACT_INFO || screen == WhatsAppScreen.PHOTO_VIEWER
+                        }
+
+                        if (!inContactInfo) {
+                            AutomationBus.appendLog("No se abrió Info para ${contact.displayName}; probando caché existente...")
+                            val existing = scanner.findBestExistingPhotoForContact(contact, pkgInfo.packageName)
+                            if (existing != null) {
+                                handleCapturedCandidate(contact, existing, settings)
+                            } else {
+                                AutomationBus.incrementSkipped(contact.id, MatchStatus.SKIPPED_NO_PHOTO, "No se abrió info")
+                            }
+                            processed++
+                            continue
+                        }
+
+                        delay(450L)
+                        if (AutomationBus.stopRequested) break
+
+                        // Step 3 (root mode): Tap profile photo to trigger full-resolution download into WhatsApp cache
+                        AutomationBus.updateStep(contact.displayName, "Cargando foto en HD...", processed)
+                        val tapInfo1 = acc.clickProfilePhoto(pkgInfo.packageName, forceGesture = false)
+                        if (!tapInfo1.endsWith("=true")) {
+                            delay(450L)
+                            acc.clickProfilePhoto(pkgInfo.packageName, forceGesture = true)
+                        }
+
+                        val pollStart = System.currentTimeMillis()
+                        var capturedPair = scanner.findUpdatedPhotoSince(
                             contact = contact,
                             packageName = pkgInfo.packageName,
                             beforeSnapshot = beforeSnapshot,
                             excludedPaths = capturedRemotePaths
                         )
-                        val chosenPair = if (refreshed != null && refreshed.second.fileSizeBytes > capturedPair.second.fileSizeBytes) {
-                            File(capturedPair.second.localFilePath).delete()
-                            refreshed
-                        } else {
-                            capturedPair
+                        var retriedPhotoTap = false
+
+                        while (capturedPair == null &&
+                            !AutomationBus.stopRequested &&
+                            (System.currentTimeMillis() - pollStart) < timeoutMs
+                        ) {
+                            if (acc.hasNoPhotoIndicator()) {
+                                noPhotoDetected = true
+                                break
+                            }
+                            if (!retriedPhotoTap &&
+                                System.currentTimeMillis() - pollStart > 1300L &&
+                                acc.detectScreen(pkgInfo.packageName) == WhatsAppScreen.CONTACT_INFO
+                            ) {
+                                retriedPhotoTap = true
+                                acc.clickProfilePhoto(pkgInfo.packageName, forceGesture = true)
+                            }
+                            delay(450L)
+                            capturedPair = scanner.findUpdatedPhotoSince(
+                                contact = contact,
+                                packageName = pkgInfo.packageName,
+                                beforeSnapshot = beforeSnapshot,
+                                excludedPaths = capturedRemotePaths
+                            )
                         }
-                        capturedRemotePaths.add(chosenPair.first)
-                        finalCandidate = chosenPair.second
-                    } else if (!noPhotoDetected) {
-                        // Fallback: maybe WhatsApp already had this exact contact's HD photo cached!
-                        finalCandidate = scanner.findBestExistingPhotoForContact(contact, pkgInfo.packageName)
+
+                        if (capturedPair != null) {
+                            delay(350L)
+                            val refreshed = scanner.findUpdatedPhotoSince(
+                                contact = contact,
+                                packageName = pkgInfo.packageName,
+                                beforeSnapshot = beforeSnapshot,
+                                excludedPaths = capturedRemotePaths
+                            )
+                            val chosenPair = if (refreshed != null && refreshed.second.fileSizeBytes > capturedPair.second.fileSizeBytes) {
+                                File(capturedPair.second.localFilePath).delete()
+                                refreshed
+                            } else {
+                                capturedPair
+                            }
+                            capturedRemotePaths.add(chosenPair.first)
+                            finalCandidate = chosenPair.second
+                        } else if (!noPhotoDetected) {
+                            finalCandidate = scanner.findBestExistingPhotoForContact(contact, pkgInfo.packageName)
+                        }
                     }
 
                     if (finalCandidate != null) {
                         handleCapturedCandidate(contact, finalCandidate, settings)
                     } else {
-                        processedStore.markProcessed(contact.id)
-                        val reason = if (noPhotoDetected) "Sin foto visible" else "Sin imagen en caché"
+                        if (hasRoot || noPhotoDetected) {
+                            processedStore.markProcessed(contact.id)
+                        }
+                        val reason = when {
+                            noPhotoDetected -> "Sin foto visible"
+                            hasRoot -> "Sin imagen en caché"
+                            else -> "No se pudo capturar"
+                        }
                         AutomationBus.incrementSkipped(contact.id, MatchStatus.SKIPPED_NO_PHOTO, reason)
                         AutomationBus.appendLog("Omitido: ${contact.displayName} ($reason)")
                     }
@@ -343,8 +422,8 @@ class SyncForegroundService : Service() {
                 }
 
                 // Close WhatsApp cleanly (dismiss photo viewer / contact info / chat),
-                // return to UpdateContacts, and kill WhatsApp's background process.
-                closeWhatsAppCleanly(pkgInfo.packageName)
+                // return to UpdateContacts, and kill WhatsApp's background process if root is available.
+                closeWhatsAppCleanly(pkgInfo.packageName, hasRoot)
 
                 AutomationBus.finish(finalState, processed, summary)
             } catch (t: Throwable) {
@@ -386,41 +465,80 @@ class SyncForegroundService : Service() {
         )
     }
 
-    private suspend fun launchWhatsAppChat(contact: ContactEntry, pkgInfo: WhatsAppPackageInfo): Boolean {
-        // 1. Best & cleanest: direct root `am start` to `.Conversation` with CLEAR_TASK and exact JID
-        val jid = contact.whatsappJid
-            ?.takeIf { it.contains("@") }
-            ?: contact.normalizedPhones.firstOrNull()?.let { "$it@s.whatsapp.net" }
+    private suspend fun launchWhatsAppChat(
+        contact: ContactEntry,
+        pkgInfo: WhatsAppPackageInfo,
+        hasRoot: Boolean
+    ): Boolean {
+        // 1. Best & cleanest (root mode): direct `am start` to `.Conversation` with CLEAR_TASK and exact JID
+        if (hasRoot) {
+            val jid = contact.whatsappJid
+                ?.takeIf { it.contains("@") }
+                ?: contact.normalizedPhones.firstOrNull()?.let { "$it@s.whatsapp.net" }
 
-        if (jid != null) {
-            val launchedDirect = RootShellHelper.launchWhatsAppConversationViaRoot(
-                packageName = pkgInfo.packageName,
-                jid = jid
-            )
-            if (launchedDirect) return true
-        }
-
-        // 2. Fallback: ContactsContract WhatsApp profile MIME URI
-        if (contact.whatsappDataId != null) {
-            val dataUri = ContentUris.withAppendedId(ContactsContract.Data.CONTENT_URI, contact.whatsappDataId)
-            val directIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(dataUri, pkgInfo.profileMimeType)
-                setPackage(pkgInfo.packageName)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            if (jid != null) {
+                val launchedDirect = RootShellHelper.launchWhatsAppConversationViaRoot(
+                    packageName = pkgInfo.packageName,
+                    jid = jid
+                )
+                if (launchedDirect) return true
             }
-            val started = runCatching {
-                startActivity(directIntent)
-                true
-            }.getOrDefault(false)
-            if (started) return true
         }
 
-        // 3. Fallback: api.whatsapp.com deep link with normalized digits
-        val phone = contact.normalizedPhones.firstOrNull() ?: return false
+        // 2. Non-root primary: whatsapp://send?phone=... using exact JID phone digits when available
+        // (opens the right .Conversation cleanly even when WhatsApp is already open on CHATS_LIST)
+        if (!hasRoot) {
+            if (launchWhatsAppByPhone(contact, pkgInfo)) return true
+            return launchWhatsAppProfileMime(contact, pkgInfo)
+        }
+
+        // Root fallback if direct am start failed
+        if (launchWhatsAppProfileMime(contact, pkgInfo)) return true
+        return launchWhatsAppByPhone(contact, pkgInfo)
+    }
+
+    private fun launchWhatsAppProfileMime(
+        contact: ContactEntry,
+        pkgInfo: WhatsAppPackageInfo
+    ): Boolean {
+        val dataId = contact.whatsappDataId ?: return false
+        val dataUri = ContentUris.withAppendedId(ContactsContract.Data.CONTENT_URI, dataId)
+        val directIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(dataUri, pkgInfo.profileMimeType)
+            setPackage(pkgInfo.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching {
+            startActivity(directIntent)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun launchWhatsAppByPhone(
+        contact: ContactEntry,
+        pkgInfo: WhatsAppPackageInfo
+    ): Boolean {
+        val phone = contact.whatsappJid
+            ?.takeIf { it.contains("@s.whatsapp.net") }
+            ?.substringBefore('@')
+            ?.filter { it.isDigit() }
+            ?.takeIf { it.length in 7..15 }
+            ?: contact.normalizedPhones.firstOrNull()
+            ?: return false
+        val schemeIntent = Intent(Intent.ACTION_VIEW, "whatsapp://send?phone=$phone".toUri()).apply {
+            setPackage(pkgInfo.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val schemeOk = runCatching {
+            startActivity(schemeIntent)
+            true
+        }.getOrDefault(false)
+        if (schemeOk) return true
+
         val uri: Uri = "https://api.whatsapp.com/send?phone=$phone".toUri()
         val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
             setPackage(pkgInfo.packageName)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {
             startActivity(fallbackIntent)
@@ -428,7 +546,7 @@ class SyncForegroundService : Service() {
         }.getOrDefault(false)
     }
 
-    private suspend fun closeWhatsAppCleanly(packageName: String) {
+    private suspend fun closeWhatsAppCleanly(packageName: String, hasRoot: Boolean) {
         // 1. Step back out of PHOTO_VIEWER / CONTACT_INFO / CONVERSATION so no photo stays open
         val acc = WhatsAppAccessibilityService.instance
         if (acc != null) {
@@ -450,8 +568,10 @@ class SyncForegroundService : Service() {
         }
         delay(350L)
 
-        // 3. Kill WhatsApp's background process via root (keeps push notifications working)
-        RootShellHelper.killBackgroundAppViaRoot(packageName)
+        // 3. Kill WhatsApp's background process via root if available (keeps push notifications working)
+        if (hasRoot) {
+            RootShellHelper.killBackgroundAppViaRoot(packageName)
+        }
     }
 
     private suspend fun waitUntil(timeoutMs: Long, stepMs: Long, condition: () -> Boolean): Boolean {

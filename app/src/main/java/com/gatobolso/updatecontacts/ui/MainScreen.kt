@@ -149,6 +149,7 @@ fun MainScreen(
     onToggleSelect: (Long) -> Unit,
     onSelectAllVisible: (List<ContactMatchItem>) -> Unit,
     onClearSelection: () -> Unit,
+    onOpenAccessibilityGuide: () -> Unit,
     onDismissAccessibilityGuide: () -> Unit,
     onFilterChange: (ContactFilter) -> Unit,
     onSearchChange: (String) -> Unit,
@@ -166,7 +167,7 @@ fun MainScreen(
     var showFilterMenu by remember { mutableStateOf(false) }
 
     val hasMissingRequirements = !state.hasContactsPermission ||
-        state.hasRootAccess != true
+        (state.hasRootAccess != true && !state.isAccessibilityEnabled)
 
     LaunchedEffect(state.message) {
         val msg = state.message
@@ -603,10 +604,15 @@ fun MainScreen(
             savedPhotosCount = state.savedPhotosCount,
             hasContactsPermission = state.hasContactsPermission,
             hasRootAccess = state.hasRootAccess,
+            isAccessibilityEnabled = state.isAccessibilityEnabled,
             telegramAuthState = state.telegramAuthState,
             installedWhatsApps = state.installedWhatsApps,
             onRequestContactsPermission = onRequestContactsPermission,
             onCheckRoot = onCheckRoot,
+            onOpenAccessibilityGuide = {
+                showSettings = false
+                onOpenAccessibilityGuide()
+            },
             onOpenTelegramDialog = {
                 showSettings = false
                 onOpenTelegramDialog()
@@ -652,7 +658,7 @@ fun MainScreen(
             title = { Text("Activa el servicio de accesibilidad") },
             text = {
                 Text(
-                    "Para abrir cada contacto en WhatsApp y cargar su foto en HD, activa:\n\n" +
+                    "Para abrir cada contacto en WhatsApp y obtener su foto (por caché con root o por captura de pantalla sin root en Android 11+), activa:\n\n" +
                         "Ajustes → Accesibilidad → Apps descargadas → UpdateContacts - Asistente WhatsApp HD.\n\n" +
                         "En Xiaomi / HyperOS (Android 14+), si aparece gris como 'Configuración restringida', " +
                         "entra antes en Info de la app → Permitir configuración restringida."
@@ -1311,10 +1317,12 @@ private fun SettingsBottomSheet(
     savedPhotosCount: Int,
     hasContactsPermission: Boolean,
     hasRootAccess: Boolean?,
+    isAccessibilityEnabled: Boolean,
     telegramAuthState: TelegramAuthState,
     installedWhatsApps: List<WhatsAppPackageInfo>,
     onRequestContactsPermission: () -> Unit,
     onCheckRoot: () -> Unit,
+    onOpenAccessibilityGuide: () -> Unit,
     onOpenTelegramDialog: () -> Unit,
     onUpdateSettings: ((SyncSettings) -> SyncSettings) -> Unit,
     onResetHistory: () -> Unit,
@@ -1394,14 +1402,18 @@ private fun SettingsBottomSheet(
                             )
                             RequirementTile(
                                 icon = Icons.Default.Security,
-                                title = "Root",
+                                title = if (hasRootAccess == false) "Sin root" else "Root",
                                 status = when (hasRootAccess) {
                                     true -> "Activo"
-                                    false -> "Sin acceso"
+                                    false -> if (isAccessibilityEnabled) "Acc. activa" else "Activar Acc."
                                     null -> "Revisando"
                                 },
-                                active = hasRootAccess == true,
-                                onClick = onCheckRoot,
+                                active = hasRootAccess == true || (hasRootAccess == false && isAccessibilityEnabled),
+                                onClick = if (hasRootAccess == false && !isAccessibilityEnabled) {
+                                    onOpenAccessibilityGuide
+                                } else {
+                                    onCheckRoot
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                             RequirementTile(
@@ -1464,7 +1476,7 @@ private fun SettingsBottomSheet(
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
-                                    "Abrir perfiles seguidos de forma automática en WhatsApp puede activar límites. Usa lotes pequeños y pausas entre contactos. Telegram (TDLib) no requiere root ni abrir la UI.",
+                                    "Abrir perfiles seguidos de forma automática en WhatsApp puede activar límites. Sin root se usa captura de pantalla por Accesibilidad (Android 11+). Usa lotes pequeños y pausas entre contactos. Telegram (TDLib) no requiere root ni abrir la UI.",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }

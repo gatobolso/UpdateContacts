@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
                     onToggleSelect = viewModel::toggleContactSelection,
                     onSelectAllVisible = viewModel::selectAllVisible,
                     onClearSelection = viewModel::clearSelection,
+                    onOpenAccessibilityGuide = viewModel::openAccessibilityGuide,
                     onDismissAccessibilityGuide = viewModel::dismissAccessibilityGuide,
                     onFilterChange = viewModel::updateFilter,
                     onSearchChange = viewModel::updateSearchQuery,

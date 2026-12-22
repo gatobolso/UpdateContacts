@@ -3,6 +3,7 @@ package com.gatobolso.updatecontacts.ui
 import android.app.Application
 import android.content.ComponentName
 import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -142,8 +143,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (snap.completionVersion > lastCompletionVersion) {
                     lastCompletionVersion = snap.completionVersion
-                    // Re-scan WhatsApp cache automatically so every photo WhatsApp just loaded is picked up
-                    scanWhatsAppCache()
+                    if (_uiState.value.hasRootAccess == true) {
+                        // Re-scan WhatsApp cache automatically so every photo WhatsApp just loaded is picked up
+                        scanWhatsAppCache()
+                    } else {
+                        // Refresh persisted captures & duplicate detection hashes without showing a root error
+                        loadSavedPhotos()
+                    }
                 }
             }
         }
@@ -588,32 +594,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showMessage("Concede permiso de contactos antes de empezar.")
             return
         }
-        if (state.hasRootAccess != true) {
-            checkRoot()
-            showMessage("Falta acceso Root: actívalo para UpdateContacts en KernelSU Next / Magisk.")
+        if (state.hasRootAccess != true && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            showMessage("Sin root se requiere Android 11+ para capturar fotos de WhatsApp.")
             return
         }
         if (!state.isAccessibilityEnabled) {
-            viewModelScope.launch {
-                val app = getApplication<Application>()
-                val enabled = RootShellHelper.enableAccessibilityServiceViaRoot(
-                    packageName = app.packageName,
-                    serviceClassName = WhatsAppAccessibilityService::class.java.name
-                )
-                val connected = if (enabled) waitForAccessibilityConnection(timeoutMs = 2500L) else false
-                val inSettings = isAccessibilityServiceEnabledInSettings(app)
-                _uiState.update {
-                    it.copy(
-                        isAccessibilityEnabled = connected,
-                        isAccessibilityEnabledInSettings = inSettings
+            if (state.hasRootAccess == true) {
+                viewModelScope.launch {
+                    val app = getApplication<Application>()
+                    val enabled = RootShellHelper.enableAccessibilityServiceViaRoot(
+                        packageName = app.packageName,
+                        serviceClassName = WhatsAppAccessibilityService::class.java.name
                     )
+                    val connected = if (enabled) waitForAccessibilityConnection(timeoutMs = 2500L) else false
+                    val inSettings = isAccessibilityServiceEnabledInSettings(app)
+                    _uiState.update {
+                        it.copy(
+                            isAccessibilityEnabled = connected,
+                            isAccessibilityEnabledInSettings = inSettings
+                        )
+                    }
+                    if (connected) {
+                        AutomationBus.appendLog("Servicio de accesibilidad activado automáticamente vía root.")
+                        launchHdBatch(_uiState.value)
+                    } else {
+                        _uiState.update { it.copy(showAccessibilityGuide = true) }
+                    }
                 }
-                if (connected) {
-                    AutomationBus.appendLog("Servicio de accesibilidad activado automáticamente vía root.")
-                    launchHdBatch(_uiState.value)
-                } else {
-                    _uiState.update { it.copy(showAccessibilityGuide = true) }
-                }
+            } else {
+                _uiState.update { it.copy(showAccessibilityGuide = true) }
             }
             return
         }
@@ -797,6 +806,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
+    }
+
+    fun openAccessibilityGuide() {
+        _uiState.update { it.copy(showAccessibilityGuide = true) }
     }
 
     fun dismissAccessibilityGuide() {
