@@ -33,7 +33,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -126,7 +125,6 @@ fun MainScreen(
     state: MainUiState,
     onRequestContactsPermission: () -> Unit,
     onCheckRoot: () -> Unit,
-    onActivateAccessibility: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenTelegramDialog: () -> Unit,
     onDismissTelegramDialog: () -> Unit,
@@ -163,8 +161,7 @@ fun MainScreen(
     var showSearch by remember { mutableStateOf(false) }
 
     val hasMissingRequirements = !state.hasContactsPermission ||
-        state.hasRootAccess != true ||
-        !state.isAccessibilityEnabled
+        state.hasRootAccess != true
 
     LaunchedEffect(state.message) {
         val msg = state.message
@@ -570,13 +567,10 @@ fun MainScreen(
             savedPhotosCount = state.savedPhotosCount,
             hasContactsPermission = state.hasContactsPermission,
             hasRootAccess = state.hasRootAccess,
-            isAccessibilityEnabled = state.isAccessibilityEnabled,
-            isAccessibilityEnabledInSettings = state.isAccessibilityEnabledInSettings,
             telegramAuthState = state.telegramAuthState,
             installedWhatsApps = state.installedWhatsApps,
             onRequestContactsPermission = onRequestContactsPermission,
             onCheckRoot = onCheckRoot,
-            onOpenAccessibilitySettings = onActivateAccessibility,
             onOpenTelegramDialog = {
                 showSettings = false
                 onOpenTelegramDialog()
@@ -1271,13 +1265,10 @@ private fun SettingsBottomSheet(
     savedPhotosCount: Int,
     hasContactsPermission: Boolean,
     hasRootAccess: Boolean?,
-    isAccessibilityEnabled: Boolean,
-    isAccessibilityEnabledInSettings: Boolean,
     telegramAuthState: TelegramAuthState,
     installedWhatsApps: List<WhatsAppPackageInfo>,
     onRequestContactsPermission: () -> Unit,
     onCheckRoot: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
     onOpenTelegramDialog: () -> Unit,
     onUpdateSettings: ((SyncSettings) -> SyncSettings) -> Unit,
     onResetHistory: () -> Unit,
@@ -1369,39 +1360,22 @@ private fun SettingsBottomSheet(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                RequirementTile(
-                                    icon = Icons.Default.AccessibilityNew,
-                                    title = "Accesibilidad",
-                                    status = when {
-                                        isAccessibilityEnabled -> "Activo"
-                                        isAccessibilityEnabledInSettings -> "Conectando..."
-                                        else -> "Activar (WA HD)"
-                                    },
-                                    active = isAccessibilityEnabled,
-                                    onClick = onOpenAccessibilitySettings,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                RequirementTile(
-                                    icon = Icons.AutoMirrored.Filled.Send,
-                                    title = "Telegram",
-                                    status = when (telegramAuthState) {
-                                        is TelegramAuthState.Ready -> "Conectado"
-                                        is TelegramAuthState.Connecting -> "Conectando..."
-                                        is TelegramAuthState.WaitCode -> "Esperando código"
-                                        is TelegramAuthState.WaitPassword -> "Verif. 2FA"
-                                        is TelegramAuthState.WaitPhoneNumber -> "Iniciar sesión"
-                                        is TelegramAuthState.Error -> "Error"
-                                        is TelegramAuthState.NeedsCredentials -> "Configurar"
-                                    },
-                                    active = telegramAuthState is TelegramAuthState.Ready,
-                                    onClick = onOpenTelegramDialog,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                            RequirementTile(
+                                icon = Icons.AutoMirrored.Filled.Send,
+                                title = "Telegram",
+                                status = when (telegramAuthState) {
+                                    is TelegramAuthState.Ready -> "Conectado"
+                                    is TelegramAuthState.Connecting -> "Conectando..."
+                                    is TelegramAuthState.WaitCode -> "Esperando código"
+                                    is TelegramAuthState.WaitPassword -> "Verif. 2FA"
+                                    is TelegramAuthState.WaitPhoneNumber -> "Iniciar sesión"
+                                    is TelegramAuthState.Error -> "Error"
+                                    is TelegramAuthState.NeedsCredentials -> "Configurar"
+                                },
+                                active = telegramAuthState is TelegramAuthState.Ready,
+                                onClick = onOpenTelegramDialog,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
 

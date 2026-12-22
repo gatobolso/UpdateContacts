@@ -233,57 +233,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun enableAccessibilityViaRoot(onFallbackOpenSettings: () -> Unit) {
-        viewModelScope.launch {
-            val app = getApplication<Application>()
-            if (WhatsAppAccessibilityService.isConnected.value) {
-                _uiState.update {
-                    it.copy(
-                        isAccessibilityEnabled = true,
-                        isAccessibilityEnabledInSettings = true
-                    )
-                }
-                showMessage("Accesibilidad ya está activa.")
-                return@launch
-            }
-
-            val hasRoot = RootShellHelper.checkRootAccess()
-            _uiState.update { it.copy(hasRootAccess = hasRoot) }
-            if (!hasRoot) {
-                onFallbackOpenSettings()
-                return@launch
-            }
-
-            val enabled = RootShellHelper.enableAccessibilityServiceViaRoot(
-                packageName = app.packageName,
-                serviceClassName = WhatsAppAccessibilityService::class.java.name
-            )
-            if (!enabled) {
-                AutomationBus.appendLog("No se pudo activar Accesibilidad vía root; abriendo Ajustes.")
-                onFallbackOpenSettings()
-                return@launch
-            }
-
-            val connected = waitForAccessibilityConnection(timeoutMs = 2500L)
-            val inSettings = isAccessibilityServiceEnabledInSettings(app)
-            _uiState.update {
-                it.copy(
-                    isAccessibilityEnabled = connected,
-                    isAccessibilityEnabledInSettings = inSettings
-                )
-            }
-            if (connected) {
-                AutomationBus.appendLog("Servicio de accesibilidad activado vía root.")
-                showMessage("Accesibilidad activada automáticamente con root.")
-            } else if (inSettings) {
-                AutomationBus.appendLog("Accesibilidad habilitada en sistema; esperando conexión.")
-                showMessage("Accesibilidad habilitada; conectando servicio...")
-            } else {
-                onFallbackOpenSettings()
-            }
-        }
-    }
-
     private suspend fun waitForAccessibilityConnection(timeoutMs: Long): Boolean {
         val start = System.currentTimeMillis()
         while (System.currentTimeMillis() - start < timeoutMs) {
