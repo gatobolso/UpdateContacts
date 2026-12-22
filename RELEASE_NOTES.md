@@ -10,10 +10,10 @@ Aplicación Android para actualizar las fotos de perfil de tus contactos extray�
 
 | Archivo | Variante | Tamaño | SHA-256 |
 | --- | --- | --- | --- |
-| `UpdateContacts-v1.2.apk` | **Release** (firmado y optimizado con R8) | 87,1 MiB (`91 334 471` bytes) | `7743318e68014ec2cd4d60c6af51604559a248d4f52f21594cc971a91c290267` |
-| `UpdateContacts-v1.2-debug.apk` | **Debug** (sin minificar, para pruebas) | 105,4 MiB (`110 546 974` bytes) | `f4f9dd2df6461ba203e13688ba7e143e0cc6e75b54e181287350c8155420bb2e` |
+| `app-release.apk` | **Release** (firmado y optimizado con R8) | 87,1 MiB (`91 334 471` bytes) | `7743318e68014ec2cd4d60c6af51604559a248d4f52f21594cc971a91c290267` |
+| `app-debug.apk` | **Debug** (sin minificar, para pruebas) | 105,4 MiB (`110 546 974` bytes) | `f4f9dd2df6461ba203e13688ba7e143e0cc6e75b54e181287350c8155420bb2e` |
 
-> **Nota sobre firmas:** `UpdateContacts-v1.2.apk` está firmado con la misma clave *release* que `v1.0` y `v1.1` (`versionCode = 3`), por lo que puedes actualizar encima sin desinstalar. Los APK *release* y *debug* sí usan claves distintas.
+> **Nota sobre firmas:** `app-release.apk` está firmado con la misma clave *release* que `v1.0` y `v1.1` (`versionCode = 3`), por lo que puedes actualizar encima sin desinstalar. Los APK *release* y *debug* sí usan claves distintas.
 
 > **Nota sobre tamaño:** incluye las bibliotecas nativas de TDLib (`1.8.72`, alineadas a 16 KB) para las 4 ABIs de Android.
 
@@ -51,7 +51,7 @@ Aplicación Android para actualizar las fotos de perfil de tus contactos extray�
 
 ## Instalación rápida
 
-1. Descarga **`UpdateContacts-v1.2.apk`** (recomendado) e instálalo (puedes actualizar sobre `v1.1` directamente).
+1. Descarga **`app-release.apk`** (recomendado) e instálalo (puedes actualizar sobre `v1.1` directamente).
 2. Abre la app y concede los permisos de **Notificaciones** y **Contactos**.
 3. **Con Root:** concede acceso Root a *UpdateContacts* en tu gestor; el caché de WhatsApp se carga automáticamente y las capturas se descargan en HD.
 4. **Sin Root (Android 11+):** pulsa **`Activar Acc.`** en **Ajustes**, habilita el servicio de accesibilidad de *UpdateContacts* y ejecuta **`WhatsApp`** para capturar los avatares de los chats (las siluetas por defecto se omiten solas).
