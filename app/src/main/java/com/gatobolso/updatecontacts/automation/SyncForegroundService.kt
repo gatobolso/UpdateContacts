@@ -374,6 +374,9 @@ class SyncForegroundService : Service() {
                 File(persisted.localFilePath)
             )
             autoUpdated = res.isSuccess
+            if (autoUpdated) {
+                savedPhotosStore.recordApplied(contact.id, persisted)
+            }
         }
         AutomationBus.recordCandidate(contact.id, persisted, autoUpdated)
         processedStore.markProcessed(contact.id)

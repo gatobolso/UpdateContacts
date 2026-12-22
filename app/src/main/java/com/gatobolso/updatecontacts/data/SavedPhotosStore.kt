@@ -19,6 +19,19 @@ data class SaveResult(
 )
 
 /**
+ * Records the exact candidate last applied by UpdateContacts to a contact so we
+ * can tell with 100% certainty whether a subsequent WhatsApp/Telegram photo is already set.
+ */
+data class AppliedPhotoRecord(
+    val contactId: Long,
+    val source: PhotoSource,
+    val contentHash: String,
+    val remoteId: String,
+    val dHash: Long?,
+    val appliedAtEpochMs: Long
+)
+
+/**
  * Persists collected WhatsApp and Telegram profile photos in app-internal storage
  * (`filesDir/saved_photos/`) with a SHA-256 + remoteId JSON index so photos survive
  * app restarts/cache cleanups and update automatically when changed in those apps.
@@ -28,9 +41,12 @@ class SavedPhotosStore(private val context: Context) {
     private val mutex = Mutex()
     private val baseDir = File(context.filesDir, "saved_photos").apply { mkdirs() }
     private val indexFile = File(baseDir, "index.json")
+    private val appliedFile = File(baseDir, "applied.json")
 
     private val cacheByKey = LinkedHashMap<String, PhotoCandidate>()
+    private val appliedByContact = LinkedHashMap<Long, AppliedPhotoRecord>()
     private var loaded = false
+    private var appliedLoaded = false
 
     private fun slotKey(contactId: Long, source: PhotoSource): String = "${contactId}_${source.name}"
 
@@ -138,12 +154,92 @@ class SavedPhotosStore(private val context: Context) {
         }
     }
 
+    suspend fun loadAppliedRecords(): Map<Long, AppliedPhotoRecord> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            ensureAppliedLoadedLocked()
+            appliedByContact.toMap()
+        }
+    }
+
+    suspend fun recordApplied(
+        contactId: Long,
+        candidate: PhotoCandidate,
+        dHash: Long? = null
+    ): AppliedPhotoRecord = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            ensureAppliedLoadedLocked()
+            val record = AppliedPhotoRecord(
+                contactId = contactId,
+                source = candidate.source,
+                contentHash = candidate.contentHash,
+                remoteId = candidate.remoteId,
+                dHash = dHash,
+                appliedAtEpochMs = System.currentTimeMillis()
+            )
+            appliedByContact[contactId] = record
+            persistAppliedLocked()
+            record
+        }
+    }
+
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         mutex.withLock {
             cacheByKey.clear()
+            appliedByContact.clear()
             runCatching { baseDir.deleteRecursively() }
             baseDir.mkdirs()
             loaded = true
+            appliedLoaded = true
+        }
+    }
+
+    private fun ensureAppliedLoadedLocked() {
+        if (appliedLoaded) return
+        appliedLoaded = true
+        appliedByContact.clear()
+        if (!appliedFile.exists()) return
+        runCatching {
+            val array = JSONArray(appliedFile.readText())
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val source = runCatching {
+                    PhotoSource.valueOf(obj.getString("source"))
+                }.getOrNull() ?: continue
+                val dHash = if (obj.has("dHash") && !obj.isNull("dHash")) obj.getLong("dHash") else null
+                val record = AppliedPhotoRecord(
+                    contactId = obj.getLong("contactId"),
+                    source = source,
+                    contentHash = obj.optString("contentHash", ""),
+                    remoteId = obj.optString("remoteId", ""),
+                    dHash = dHash,
+                    appliedAtEpochMs = obj.optLong("appliedAtEpochMs", 0L)
+                )
+                appliedByContact[record.contactId] = record
+            }
+        }
+    }
+
+    private fun persistAppliedLocked() {
+        runCatching {
+            val array = JSONArray()
+            for (record in appliedByContact.values) {
+                array.put(
+                    JSONObject().apply {
+                        put("contactId", record.contactId)
+                        put("source", record.source.name)
+                        put("contentHash", record.contentHash)
+                        put("remoteId", record.remoteId)
+                        if (record.dHash != null) put("dHash", record.dHash)
+                        put("appliedAtEpochMs", record.appliedAtEpochMs)
+                    }
+                )
+            }
+            val tmp = File(baseDir, "applied.json.tmp")
+            tmp.writeText(array.toString())
+            if (!tmp.renameTo(appliedFile)) {
+                tmp.copyTo(appliedFile, overwrite = true)
+                tmp.delete()
+            }
         }
     }
 
@@ -218,6 +314,20 @@ class SavedPhotosStore(private val context: Context) {
     }
 
     companion object {
+        fun isSameAsApplied(record: AppliedPhotoRecord?, candidate: PhotoCandidate): Boolean {
+            if (record == null) return false
+            if (candidate.contentHash.isNotBlank() && record.contentHash == candidate.contentHash) {
+                return true
+            }
+            if (candidate.remoteId.isNotBlank() &&
+                record.source == candidate.source &&
+                record.remoteId == candidate.remoteId
+            ) {
+                return true
+            }
+            return false
+        }
+
         fun sha256Of(file: File): String {
             return runCatching {
                 val digest = MessageDigest.getInstance("SHA-256")

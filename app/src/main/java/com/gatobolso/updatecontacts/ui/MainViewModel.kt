@@ -11,7 +11,9 @@ import com.gatobolso.updatecontacts.automation.AutomationBus
 import com.gatobolso.updatecontacts.automation.ProcessedContactsStore
 import com.gatobolso.updatecontacts.automation.SyncForegroundService
 import com.gatobolso.updatecontacts.automation.WhatsAppAccessibilityService
+import com.gatobolso.updatecontacts.data.AppliedPhotoRecord
 import com.gatobolso.updatecontacts.data.ContactsRepository
+import com.gatobolso.updatecontacts.data.ImageSimilarityHelper
 import com.gatobolso.updatecontacts.data.RootShellHelper
 import com.gatobolso.updatecontacts.data.SavedPhotosStore
 import com.gatobolso.updatecontacts.data.WhatsAppRootScanner
@@ -27,12 +29,14 @@ import com.gatobolso.updatecontacts.model.PhotoCandidate
 import com.gatobolso.updatecontacts.model.PhotoSource
 import com.gatobolso.updatecontacts.model.SyncSettings
 import com.gatobolso.updatecontacts.model.WhatsAppPackageInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class MainUiState(
@@ -77,6 +81,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val cachedCandidates = mutableMapOf<Long, PhotoCandidate>()
     private val persistedHdCandidates = mutableMapOf<Long, PhotoCandidate>()
     private val telegramCandidates = mutableMapOf<Long, PhotoCandidate>()
+    private val appliedRecords = mutableMapOf<Long, AppliedPhotoRecord>()
+    private val currentPhotoDHashCache = mutableMapOf<Long, Pair<String, Long>>()
+    private val candidateDHashCache = mutableMapOf<String, Long>()
     private val preferredSourceByContact = mutableMapOf<Long, PhotoSource>()
     private val selectedIds = mutableSetOf<Long>()
     private val localStatuses = mutableMapOf<Long, Pair<MatchStatus, String?>>()
@@ -149,12 +156,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadSavedPhotos() {
         viewModelScope.launch {
             val grouped = savedPhotosStore.loadAll()
+            val applied = savedPhotosStore.loadAppliedRecords()
             cachedCandidates.clear()
             grouped[PhotoSource.WHATSAPP_CACHE]?.let { cachedCandidates.putAll(it) }
             persistedHdCandidates.clear()
             grouped[PhotoSource.WHATSAPP_HD]?.let { persistedHdCandidates.putAll(it) }
             telegramCandidates.clear()
             grouped[PhotoSource.TELEGRAM]?.let { telegramCandidates.putAll(it) }
+            appliedRecords.clear()
+            appliedRecords.putAll(applied)
+
+            val currentContacts = _uiState.value.contacts
+            if (currentContacts.isNotEmpty()) {
+                recomputePhotoHashes(currentContacts)
+            }
 
             val total = savedPhotosStore.count()
             _uiState.update { state ->
@@ -261,6 +276,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { showMessage("Error cargando contactos: ${it.message}") }
                 .getOrDefault(emptyList())
 
+            recomputePhotoHashes(list)
+
             _uiState.update { state ->
                 state.copy(
                     contacts = list,
@@ -317,11 +334,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         localStatuses[contactId] = MatchStatus.READY to null
                     }
                 }
+            }
+
+            recomputePhotoHashes(state.contacts)
+
+            for ((contactId, _) in found) {
+                val resCandidate = cachedCandidates[contactId] ?: continue
                 val contact = state.contacts.firstOrNull { it.id == contactId } ?: continue
-                if (res.isUpdated || (!state.settings.onlyWithoutPhoto || !contact.hasPhoto)) {
-                    if (res.isNew || res.isUpdated) {
-                        selectedIds.add(contactId)
-                    }
+                val alreadyMatches = matchesCurrentPhoto(contact, resCandidate)
+                if (!alreadyMatches && (!state.settings.onlyWithoutPhoto || !contact.hasPhoto)) {
+                    selectedIds.add(contactId)
+                } else if (alreadyMatches) {
+                    selectedIds.remove(contactId)
                 }
             }
 
@@ -491,11 +515,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             localStatuses[contactId] = MatchStatus.READY to null
                         }
                     }
+                }
+
+                recomputePhotoHashes(state.contacts)
+
+                for ((contactId, _) in found) {
+                    val resCandidate = telegramCandidates[contactId] ?: continue
                     val contact = state.contacts.firstOrNull { it.id == contactId } ?: continue
-                    if (res.isUpdated || (!state.settings.onlyWithoutPhoto || !contact.hasPhoto)) {
-                        if (res.isNew || res.isUpdated) {
-                            selectedIds.add(contactId)
-                        }
+                    val alreadyMatches = matchesCurrentPhoto(contact, resCandidate)
+                    if (!alreadyMatches && (!state.settings.onlyWithoutPhoto || !contact.hasPhoto)) {
+                        selectedIds.add(contactId)
+                    } else if (alreadyMatches) {
+                        selectedIds.remove(contactId)
                     }
                 }
 
@@ -662,10 +693,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             targets.forEachIndexed { index, item ->
                 val rawId = item.contact.writableRawContactId ?: return@forEachIndexed
-                val file = File(item.candidate!!.localFilePath)
+                val appliedCandidate = item.candidate!!
+                val file = File(appliedCandidate.localFilePath)
                 val res = contactsRepo.applyContactPhoto(rawId, file)
                 if (res.isSuccess) {
                     updated++
+                    val dHash = candidateDHashCache[appliedCandidate.localFilePath]
+                        ?: ImageSimilarityHelper.computeDHashForFile(appliedCandidate.localFilePath)
+                            ?.also { candidateDHashCache[appliedCandidate.localFilePath] = it }
+                    appliedRecords[item.contact.id] = savedPhotosStore.recordApplied(
+                        contactId = item.contact.id,
+                        candidate = appliedCandidate,
+                        dHash = dHash
+                    )
                     localStatuses[item.contact.id] = MatchStatus.UPDATED to null
                     selectedIds.remove(item.contact.id)
                 } else {
@@ -792,6 +832,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cachedCandidates.clear()
             persistedHdCandidates.clear()
             telegramCandidates.clear()
+            appliedRecords.clear()
+            currentPhotoDHashCache.clear()
+            candidateDHashCache.clear()
             preferredSourceByContact.clear()
             selectedIds.clear()
             _uiState.update { state ->
@@ -870,17 +913,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val status = overrideStatus?.first
                 ?: if (bestCandidate != null) MatchStatus.READY else MatchStatus.PENDING
 
+            val waMatches = matchesCurrentPhoto(contact, bestWhatsApp)
+            val tgMatches = matchesCurrentPhoto(contact, tg)
+            val bestMatches = when {
+                bestCandidate == null -> false
+                bestCandidate === bestWhatsApp -> waMatches
+                bestCandidate === tg -> tgMatches
+                else -> matchesCurrentPhoto(contact, bestCandidate)
+            }
+
             ContactMatchItem(
                 contact = contact,
                 candidate = bestCandidate,
                 whatsappCandidate = bestWhatsApp,
                 telegramCandidate = tg,
                 availableCandidates = available,
+                whatsappMatchesCurrent = waMatches,
+                telegramMatchesCurrent = tgMatches,
+                candidateMatchesCurrent = bestMatches,
                 isSelected = contact.id in selectedIds,
                 status = status,
                 errorMessage = overrideStatus?.second
             )
         }
+    }
+
+    private suspend fun recomputePhotoHashes(contacts: List<ContactEntry>) {
+        val app = getApplication<Application>()
+        val hdSnapshot = _uiState.value.automation.capturedCandidates
+        val candidatePaths = mutableListOf<String>()
+        val contactsToHash = mutableListOf<ContactEntry>()
+
+        for (contact in contacts) {
+            val waHd = hdSnapshot[contact.id] ?: persistedHdCandidates[contact.id]
+            val waCache = cachedCandidates[contact.id]
+            val tg = telegramCandidates[contact.id]
+            val hasAnyCandidate = waHd != null || waCache != null || tg != null
+            if (!hasAnyCandidate) continue
+
+            if (contact.hasPhoto && !contact.currentPhotoUri.isNullOrBlank()) {
+                val cached = currentPhotoDHashCache[contact.id]
+                if (cached == null || cached.first != contact.currentPhotoUri) {
+                    contactsToHash.add(contact)
+                }
+            }
+            listOfNotNull(waHd, waCache, tg).forEach { cand ->
+                if (!candidateDHashCache.containsKey(cand.localFilePath)) {
+                    candidatePaths.add(cand.localFilePath)
+                }
+            }
+        }
+
+        if (contactsToHash.isEmpty() && candidatePaths.isEmpty()) return
+
+        withContext(Dispatchers.Default) {
+            for (path in candidatePaths.distinct()) {
+                ImageSimilarityHelper.computeDHashForFile(path)?.let {
+                    candidateDHashCache[path] = it
+                }
+            }
+            for (contact in contactsToHash) {
+                val uri = contact.currentPhotoUri ?: continue
+                ImageSimilarityHelper.computeDHashForUri(app, uri)?.let {
+                    currentPhotoDHashCache[contact.id] = uri to it
+                }
+            }
+        }
+    }
+
+    private fun matchesCurrentPhoto(contact: ContactEntry, candidate: PhotoCandidate?): Boolean {
+        if (candidate == null || !contact.hasPhoto) return false
+        if (SavedPhotosStore.isSameAsApplied(appliedRecords[contact.id], candidate)) {
+            return true
+        }
+        val currentHashEntry = currentPhotoDHashCache[contact.id]
+        val currentHash = if (currentHashEntry != null && currentHashEntry.first == contact.currentPhotoUri) {
+            currentHashEntry.second
+        } else {
+            null
+        }
+        val candHash = candidateDHashCache[candidate.localFilePath]
+        return ImageSimilarityHelper.areSimilar(currentHash, candHash)
     }
 
     override fun onCleared() {

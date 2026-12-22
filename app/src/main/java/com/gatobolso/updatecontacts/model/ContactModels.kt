@@ -27,6 +27,7 @@ enum class ContactFilter(val label: String) {
     ALL("Todos"),
     WITHOUT_PHOTO("Sin foto"),
     WITH_MATCH("Con foto nueva"),
+    DIFFERENT_PHOTO("Foto distinta"),
     UPDATED("Actualizados")
 }
 
@@ -87,6 +88,9 @@ data class ContactMatchItem(
     val whatsappCandidate: PhotoCandidate? = null,
     val telegramCandidate: PhotoCandidate? = null,
     val availableCandidates: List<PhotoCandidate> = emptyList(),
+    val whatsappMatchesCurrent: Boolean = false,
+    val telegramMatchesCurrent: Boolean = false,
+    val candidateMatchesCurrent: Boolean = false,
     val isSelected: Boolean = false,
     val status: MatchStatus = MatchStatus.PENDING,
     val errorMessage: String? = null

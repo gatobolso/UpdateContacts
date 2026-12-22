@@ -183,6 +183,7 @@ fun MainScreen(
                 ContactFilter.ALL -> true
                 ContactFilter.WITHOUT_PHOTO -> !item.contact.hasPhoto
                 ContactFilter.WITH_MATCH -> item.candidate != null
+                ContactFilter.DIFFERENT_PHOTO -> item.candidate != null && !item.candidateMatchesCurrent
                 ContactFilter.UPDATED -> item.status == MatchStatus.UPDATED
             }
             val matchesQuery = query.isEmpty() ||
@@ -1023,8 +1024,10 @@ private fun ContactMatchCard(
                         )
                     }
                     else -> {
-                        if (item.whatsappCandidate != null && item.telegramCandidate != null) {
-                            SmallBadge("Elige foto", MaterialTheme.colorScheme.primary)
+                        when {
+                            item.candidateMatchesCurrent -> SmallBadge("Misma foto", MaterialTheme.colorScheme.outline)
+                            item.whatsappCandidate != null && item.telegramCandidate != null ->
+                                SmallBadge("Elige foto", MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -1053,7 +1056,11 @@ private fun ContactMatchCard(
                 val wa = item.whatsappCandidate
                 PhotoOptionSlot(
                     title = "WhatsApp",
-                    subtitle = wa?.resolutionLabel ?: "No disp.",
+                    subtitle = when {
+                        wa == null -> "No disp."
+                        item.whatsappMatchesCurrent -> "= Actual"
+                        else -> wa.resolutionLabel
+                    },
                     imageKey = wa?.localFilePath,
                     isLocalFile = true,
                     fallbackInitial = "W",
@@ -1067,7 +1074,11 @@ private fun ContactMatchCard(
                 val tg = item.telegramCandidate
                 PhotoOptionSlot(
                     title = "Telegram",
-                    subtitle = tg?.resolutionLabel ?: "No disp.",
+                    subtitle = when {
+                        tg == null -> "No disp."
+                        item.telegramMatchesCurrent -> "= Actual"
+                        else -> tg.resolutionLabel
+                    },
                     imageKey = tg?.localFilePath,
                     isLocalFile = true,
                     fallbackInitial = "T",
