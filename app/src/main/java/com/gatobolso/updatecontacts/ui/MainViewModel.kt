@@ -80,6 +80,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val preferredSourceByContact = mutableMapOf<Long, PhotoSource>()
     private val selectedIds = mutableSetOf<Long>()
     private val localStatuses = mutableMapOf<Long, Pair<MatchStatus, String?>>()
+    private var autoCacheScanDone = false
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -195,6 +196,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (hasContacts) {
+            autoCacheScanDone = false
             loadContacts()
         }
         checkRoot()
@@ -215,6 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onContactsPermissionResult(granted: Boolean) {
         _uiState.update { it.copy(hasContactsPermission = granted) }
         if (granted) {
+            autoCacheScanDone = false
             loadContacts()
         } else {
             showMessage("Se necesitan permisos de lectura y escritura de contactos.")
@@ -227,6 +230,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(hasRootAccess = granted) }
             if (granted) {
                 AutomationBus.appendLog("Acceso root confirmado.")
+                if (_uiState.value.hasContactsPermission &&
+                    _uiState.value.contacts.isNotEmpty() &&
+                    !autoCacheScanDone
+                ) {
+                    autoCacheScanDone = true
+                    scanWhatsAppCache(silent = true)
+                }
             } else {
                 AutomationBus.appendLog("Acceso root no disponible o denegado.")
             }
@@ -262,13 +272,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
+
+            if (list.isNotEmpty() && _uiState.value.hasRootAccess == true && !autoCacheScanDone) {
+                autoCacheScanDone = true
+                scanWhatsAppCache(silent = true)
+            }
         }
     }
 
-    fun scanWhatsAppCache() {
+    fun scanWhatsAppCache(silent: Boolean = false) {
         val state = _uiState.value
         if (!state.hasContactsPermission) {
-            showMessage("Concede primero permiso de contactos.")
+            if (!silent) showMessage("Concede primero permiso de contactos.")
             return
         }
         if (state.isScanningCache) return
@@ -279,7 +294,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(hasRootAccess = hasRoot) }
             if (!hasRoot) {
                 _uiState.update { it.copy(isScanningCache = false) }
-                showMessage("No hay acceso root para leer la caché de WhatsApp.")
+                if (!silent) showMessage("No hay acceso root para leer la caché de WhatsApp.")
                 return@launch
             }
 
@@ -324,14 +339,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         hdCandidates = current.automation.capturedCandidates,
                         hdStatuses = current.automation.statusOverrides
                     ),
-                    filter = if (found.isNotEmpty() || cachedCandidates.isNotEmpty()) ContactFilter.WITH_MATCH else current.filter
+                    filter = if (!silent && (found.isNotEmpty() || cachedCandidates.isNotEmpty())) {
+                        ContactFilter.WITH_MATCH
+                    } else {
+                        current.filter
+                    }
                 )
             }
 
             if (found.isEmpty()) {
-                showMessage("No se encontraron fotos nuevas en caché. Prueba WA HD o revisa el diagnóstico.")
-            } else {
-                showMessage("WA caché: ${found.size} fotos ($newCount nuevas, $updatedCount actualizadas).")
+                if (!silent) {
+                    showMessage("No se encontraron fotos nuevas en caché. Pulsa WhatsApp o revisa el diagnóstico.")
+                }
+            } else if (!silent || newCount > 0 || updatedCount > 0) {
+                showMessage("WhatsApp caché: ${found.size} fotos ($newCount nuevas, $updatedCount actualizadas).")
             }
         }
     }

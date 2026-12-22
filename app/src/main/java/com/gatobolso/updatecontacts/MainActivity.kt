@@ -73,7 +73,6 @@ class MainActivity : ComponentActivity() {
                     onScanTelegram = viewModel::scanTelegramPhotos,
                     onSelectSource = viewModel::selectCandidateSource,
                     onRefresh = viewModel::refreshEnvironment,
-                    onScanCache = viewModel::scanWhatsAppCache,
                     onStartHd = viewModel::startHdAutomation,
                     onTogglePause = viewModel::togglePauseAutomation,
                     onStopHd = viewModel::stopAutomation,

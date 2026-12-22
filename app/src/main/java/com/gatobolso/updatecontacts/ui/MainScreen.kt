@@ -33,7 +33,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
@@ -57,6 +58,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -95,6 +98,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import com.gatobolso.updatecontacts.R
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -137,7 +142,6 @@ fun MainScreen(
     onScanTelegram: () -> Unit,
     onSelectSource: (Long, PhotoSource) -> Unit,
     onRefresh: () -> Unit,
-    onScanCache: () -> Unit,
     onStartHd: () -> Unit,
     onTogglePause: () -> Unit,
     onStopHd: () -> Unit,
@@ -159,6 +163,7 @@ fun MainScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
+    var showFilterMenu by remember { mutableStateOf(false) }
 
     val hasMissingRequirements = !state.hasContactsPermission ||
         state.hasRootAccess != true
@@ -315,12 +320,18 @@ fun MainScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilledTonalButton(
-                        onClick = onScanCache,
-                        enabled = !state.isScanningCache && state.hasContactsPermission,
+                        onClick = {
+                            if (!state.hasContactsPermission) {
+                                onRequestContactsPermission()
+                            } else {
+                                onStartHd()
+                            }
+                        },
+                        enabled = !isAutomating,
                         modifier = Modifier
                             .weight(1f)
                             .height(38.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) {
                         if (state.isScanningCache) {
                             CircularProgressIndicator(
@@ -328,10 +339,14 @@ fun MainScreen(
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(
+                                painter = painterResource(R.drawable.ic_whatsapp),
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
                         }
-                        Spacer(Modifier.width(4.dp))
-                        Text("WA caché", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.width(6.dp))
+                        Text("WhatsApp", maxLines = 1, style = MaterialTheme.typography.labelLarge)
                     }
 
                     FilledTonalButton(
@@ -340,7 +355,7 @@ fun MainScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(38.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) {
                         if (state.isScanningTelegram) {
                             CircularProgressIndicator(
@@ -354,27 +369,8 @@ fun MainScreen(
                                 modifier = Modifier.size(15.dp)
                             )
                         }
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text("Telegram", maxLines = 1, style = MaterialTheme.typography.labelLarge)
-                    }
-
-                    Button(
-                        onClick = {
-                            if (!state.hasContactsPermission) {
-                                onRequestContactsPermission()
-                            } else {
-                                onStartHd()
-                            }
-                        },
-                        enabled = !isAutomating,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("WA HD", maxLines = 1, style = MaterialTheme.typography.labelLarge)
                     }
                 }
 
@@ -429,44 +425,24 @@ fun MainScreen(
                 )
             }
 
-            // Compact filter chips row
+            // Compact "Seleccionar todos" + filter dropdown bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(start = 4.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                ContactFilter.entries.forEach { chip ->
-                    FilterChip(
-                        selected = state.filter == chip,
-                        onClick = { onFilterChange(chip) },
-                        label = {
-                            Text(
-                                chip.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1
-                            )
-                        },
-                        modifier = Modifier.height(34.dp)
-                    )
-                }
-            }
-
-            // Compact "Seleccionar todos" bar
-            if (filteredItems.isNotEmpty() || totalSelectedCount > 0) {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
                         .clickable(enabled = filteredItems.isNotEmpty()) {
                             onSelectAllVisible(filteredItems)
-                        }
-                        .padding(start = 4.dp, end = 8.dp),
+                        },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(
@@ -475,34 +451,93 @@ fun MainScreen(
                         enabled = filteredItems.isNotEmpty(),
                         modifier = Modifier.size(32.dp)
                     )
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(2.dp))
                     Text(
                         text = if (allVisibleSelected) {
-                            "Deseleccionar todos (${filteredItems.size})"
+                            "Quitar (${filteredItems.size})"
                         } else {
-                            "Seleccionar todos (${filteredItems.size})"
+                            "Todos (${filteredItems.size})"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (totalSelectedCount > 0) {
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             text = "$totalSelectedCount sel.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                         IconButton(
                             onClick = onClearSelection,
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(26.dp)
                         ) {
                             Icon(
                                 Icons.Default.Close,
                                 contentDescription = "Limpiar selección",
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.width(6.dp))
+
+                Box {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.clickable { showFilterMenu = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = state.filter.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                            Icon(
+                                Icons.Default.ArrowDropDown,
+                                contentDescription = "Filtrar",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showFilterMenu,
+                        onDismissRequest = { showFilterMenu = false }
+                    ) {
+                        ContactFilter.entries.forEach { option ->
+                            val selected = state.filter == option
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        option.label,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                },
+                                trailingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    onFilterChange(option)
+                                    showFilterMenu = false
+                                }
                             )
                         }
                     }
@@ -1017,7 +1052,7 @@ private fun ContactMatchCard(
 
                 val wa = item.whatsappCandidate
                 PhotoOptionSlot(
-                    title = if (wa?.source == PhotoSource.WHATSAPP_HD) "WhatsApp HD" else "WhatsApp",
+                    title = "WhatsApp",
                     subtitle = wa?.resolutionLabel ?: "No disp.",
                     imageKey = wa?.localFilePath,
                     isLocalFile = true,
@@ -1334,47 +1369,45 @@ private fun SettingsBottomSheet(
                         )
                     }
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                RequirementTile(
-                                    icon = Icons.Default.Contacts,
-                                    title = "Contactos",
-                                    status = if (hasContactsPermission) "Concedido" else "Tocar para permitir",
-                                    active = hasContactsPermission,
-                                    onClick = onRequestContactsPermission,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                RequirementTile(
-                                    icon = Icons.Default.Security,
-                                    title = "Root",
-                                    status = when (hasRootAccess) {
-                                        true -> "Disponible"
-                                        false -> "Sin acceso"
-                                        null -> "Comprobando..."
-                                    },
-                                    active = hasRootAccess == true,
-                                    onClick = onCheckRoot,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RequirementTile(
+                                icon = Icons.Default.Contacts,
+                                title = "Contactos",
+                                status = if (hasContactsPermission) "Concedido" else "Permitir",
+                                active = hasContactsPermission,
+                                onClick = onRequestContactsPermission,
+                                modifier = Modifier.weight(1f)
+                            )
+                            RequirementTile(
+                                icon = Icons.Default.Security,
+                                title = "Root",
+                                status = when (hasRootAccess) {
+                                    true -> "Activo"
+                                    false -> "Sin acceso"
+                                    null -> "Revisando"
+                                },
+                                active = hasRootAccess == true,
+                                onClick = onCheckRoot,
+                                modifier = Modifier.weight(1f)
+                            )
                             RequirementTile(
                                 icon = Icons.AutoMirrored.Filled.Send,
                                 title = "Telegram",
                                 status = when (telegramAuthState) {
                                     is TelegramAuthState.Ready -> "Conectado"
-                                    is TelegramAuthState.Connecting -> "Conectando..."
-                                    is TelegramAuthState.WaitCode -> "Esperando código"
-                                    is TelegramAuthState.WaitPassword -> "Verif. 2FA"
-                                    is TelegramAuthState.WaitPhoneNumber -> "Iniciar sesión"
+                                    is TelegramAuthState.Connecting -> "Conectando"
+                                    is TelegramAuthState.WaitCode -> "Código"
+                                    is TelegramAuthState.WaitPassword -> "2FA"
+                                    is TelegramAuthState.WaitPhoneNumber -> "Entrar"
                                     is TelegramAuthState.Error -> "Error"
                                     is TelegramAuthState.NeedsCredentials -> "Configurar"
                                 },
                                 active = telegramAuthState is TelegramAuthState.Ready,
                                 onClick = onOpenTelegramDialog,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
@@ -1536,7 +1569,7 @@ private fun SettingsBottomSheet(
 
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Tamaño máximo de lote (WA HD)", style = MaterialTheme.typography.bodyMedium)
+                            Text("Tamaño máximo de lote (WhatsApp)", style = MaterialTheme.typography.bodyMedium)
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1582,31 +1615,31 @@ private fun RequirementTile(
         shape = RoundedCornerShape(12.dp),
         modifier = modifier.clickable(onClick = onClick)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
                 imageVector = if (active) Icons.Default.CheckCircle else icon,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    status,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                status,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
